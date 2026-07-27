@@ -16,9 +16,9 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
   private val graphqlResponseJson = MediaType("application", "graphql-response+json")
   private val uri                 = Uri.unsafeParse("http://localhost/api/graphql")
 
-  private def mediaTypeOf[E](accept: Header, response: GraphQLResponse[E]): MediaType = {
+  private def responseOf[E](accept: Header, response: GraphQLResponse[E]) = {
     val req = FakeServerRequest(Method.POST, uri, List(accept))
-    TapirAdapter.buildHttpResponse[E, ZStream[Any, Throwable, Byte]](req)(response)._1
+    TapirAdapter.buildHttpResponse[E, ZStream[Any, Throwable, Byte]](req)(response)
   }
 
   private def executed[E](accept: List[Header], response: UIO[GraphQLResponse[E]]) = {
@@ -43,6 +43,9 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
   private def subscribed[E](data: ResponseValue) =
     GraphQLResponseContext.markSubscribed.as(GraphQLResponse[E](data, Nil))
 
+  private def mediaTypeOf[E](accept: Header, response: GraphQLResponse[E]): MediaType =
+    responseOf(accept, response)._1
+
   private val subscriptionResponse =
     GraphQLResponse[Nothing](
       ResponseValue.ObjectValue(List("characterDeleted" -> ResponseValue.StreamValue(ZStream.empty))),
@@ -51,6 +54,11 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
 
   private val queryResponse =
     GraphQLResponse[Nothing](ResponseValue.ObjectValue(List("hello" -> Value.StringValue("world"))), Nil)
+
+  private val callbackSpecAccept = Header.accept("application/json;callbackSpec=1.0")
+
+  /** What `ApolloSubscriptionCallbacks` returns once it has taken the subscription over the callback channel. */
+  private val callbackAckResponse = GraphQLResponse[Nothing](Value.NullValue, Nil)
 
   override def spec = suite("BuildHttpResponseSpec")(
     test("complete-envelope subscriptions use SSE and preserve per-event errors") {
@@ -117,6 +125,20 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
     test("a top-level stream is incremental unless marked as a subscription, whatever hasNext says") {
       val response = GraphQLResponse(ResponseValue.StreamValue(ZStream(queryResponse.data)), Nil)
       assertTrue(mediaTypeOf(Header.accept(MediaType.TextEventStream), response).subType == "mixed")
-    }
+    },
+    suite("Apollo subscription callback protocol")(
+      test("answers the initial subscription request with application/json and a 200") {
+        val (mediaType, status, _, _) = responseOf(callbackSpecAccept, callbackAckResponse)
+        assertTrue(mediaType == MediaType.ApplicationJson, status == StatusCode.Ok)
+      },
+      test("prefers graphql-response+json when the router also accepts it") {
+        val accept = Header(HeaderNames.Accept, "application/graphql-response+json, application/json;callbackSpec=1.0")
+        assertTrue(mediaTypeOf(accept, queryResponse) == graphqlResponseJson)
+      },
+      test("prefers SSE when the router also accepts it") {
+        val accept = Header(HeaderNames.Accept, "text/event-stream, application/json;callbackSpec=1.0")
+        assertTrue(mediaTypeOf(accept, queryResponse) == MediaType.TextEventStream)
+      }
+    )
   )
 }

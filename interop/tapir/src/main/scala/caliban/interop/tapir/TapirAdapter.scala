@@ -95,7 +95,10 @@ object TapirAdapter {
       oneOfVariantValueMatcher[CalibanBody.Stream[stream.BinaryStream]](
         streamBinaryBody(stream)(CodecFormat.TextEventStream()).toEndpointIO
           .map(Right(_)) { case Right(value) => value }
-      ) { case Right(_) => true }
+      ) { case Right(_) => true },
+      oneOfVariantValueMatcher[CalibanBody.Single]({
+        stringBodyUtf8AnyFormat(responseCodec.format(CallbackSpecJson)).map(Left(_)) { case Left(value) => value }
+      }) { case Left(_) => true }
     )
 
   def buildHttpResponse[E, BS](
@@ -189,6 +192,16 @@ object TapirAdapter {
 
   private object GraphqlResponseJson extends CodecFormat {
     override val mediaType: MediaType = MediaType("application", "graphql-response+json")
+  }
+
+  /**
+   * The media type the Apollo Router accepts when it initiates a subscription over the callback protocol. It is only
+   * declared so that tapir's content negotiation doesn't reject the request with a 406: the response is encoded by the
+   * plain `application/json` variant, and `buildHttpResponse` sets the content type header.
+   */
+  private object CallbackSpecJson extends CodecFormat {
+    override val mediaType: MediaType =
+      MediaType.ApplicationJson.copy(otherParameters = Map("callbackspec" -> "1.0"))
   }
 
   private def encodeMultipartMixedResponse[BS](
