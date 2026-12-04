@@ -28,3 +28,4 @@ docs/.vitepress/cache
 docs/node_modules
 mise.toml
 .zed/settings.json
+.worktrees/

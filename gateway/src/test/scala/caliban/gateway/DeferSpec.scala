@@ -422,6 +422,23 @@ object DeferSpec extends ZIOSpecDefault {
         variable.results == literal.results
       )
     },
+    test("defers a fragment whose only selection is a conditionally skipped spread") {
+      val query =
+        """query($skip: Boolean!) { ...Deferred @defer } fragment Deferred on Query { ...Products @skip(if: $skip) } fragment Products on Query { products { name reviews { body } rating } }"""
+      for {
+        skipped <- run(query, Map("skip" -> caliban.Value.BooleanValue(true)))
+        kept    <- run(query, Map("skip" -> caliban.Value.BooleanValue(false)))
+      } yield assertTrue(
+        skipped.results == List("""{"data":{}}"""),
+        skipped.calls == Nil,
+        kept.results == List(
+          """{"data":{},"hasNext":true}""",
+          """{"incremental":[{"data":{"products":[{"name":"Table","reviews":[{"body":"Solid"}],"rating":5},{"name":"Chair","reviews":[{"body":"Wobbly"}],"rating":5}]},"path":[]}],"hasNext":true}""",
+          """{"hasNext":false}"""
+        ),
+        kept.calls.sorted == List("products", "reviews:1", "reviews:2")
+      )
+    },
     test("runs a mutation once when its result has deferred fields") {
       run("""mutation { rename(id: "1", name: "Desk") { name ... @defer { slowName reviews { body } } } }""").map {
         ran =>

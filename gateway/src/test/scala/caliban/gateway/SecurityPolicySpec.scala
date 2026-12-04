@@ -803,6 +803,109 @@ object SecurityPolicySpec extends ZIOSpecDefault {
         }
         .map(exits => assertTrue(exits.forall(_.isSuccess)))
     },
+    test("checks transitive requirements of an interface object field against each implementation") {
+      val users   =
+        s"""
+           |${federationSchemaPreambleWithQueryRoot("@key", "@requiresScopes").replace("v2.3", "v2.9")}
+           |directive @requiresScopes(scopes: [[String!]!]!) on FIELD_DEFINITION | OBJECT
+           |type Query { guest: Guest }
+           |interface Account @key(fields: "id") { id: ID! ssn: String }
+           |type Admin implements Account @key(fields: "id") @requiresScopes(scopes: [["admin"]]) { id: ID! ssn: String }
+           |type Guest implements Account @key(fields: "id") {
+           |  id: ID!
+           |  ssn: String @requiresScopes(scopes: [["admin"]])
+           |}
+           |interface Vault @key(fields: "id") { id: ID! code: String @requiresScopes(scopes: [["admin"]]) }
+           |""".stripMargin
+      val profile =
+        s"""
+           |${federationSchemaPreamble("@key", "@interfaceObject", "@external", "@requires").replace("v2.3", "v2.9")}
+           |directive @requires(fields: federation__FieldSet!) on FIELD_DEFINITION
+           |type Account @key(fields: "id") @interfaceObject {
+           |  id: ID!
+           |  ssn: String @external
+           |  maskedSsn: String @requires(fields: "ssn")
+           |}
+           |type Vault @key(fields: "id") @interfaceObject {
+           |  id: ID!
+           |  code: String @external
+           |  maskedCode: String @requires(fields: "code")
+           |}
+           |""".stripMargin
+
+      compositionDiagnostics(
+        Gateway
+          .compose(
+            Subgraph.federation("users", unreachableEndpoint, users),
+            Subgraph.federation("profile", unreachableEndpoint, profile)
+          )
+          .withPhaseHooks(allowAll)
+      ).map(diagnostics =>
+        assertTrue(
+          diagnostics == List(
+            "[profile] Field 'Account.maskedSsn' (via implementation 'Guest') does not specify sufficient Federation security requirements for @requires dependency 'Guest.ssn'.",
+            "[profile] Field 'Vault.maskedCode' does not specify sufficient Federation security requirements for @requires dependency 'Vault.code'."
+          )
+        )
+      )
+    },
+    test("checks fields of an interface fragment on the selected implementation") {
+      val schema =
+        s"""
+           |extend schema @link(
+           |  url: "https://specs.apollo.dev/federation/v2.9"
+           |  import: ["@authenticated", "@requiresScopes", "@requires"]
+           |)
+           |$linkDefinitions
+           |directive @authenticated on FIELD_DEFINITION | OBJECT
+           |directive @requiresScopes(scopes: [[fed__Scope!]!]!) on FIELD_DEFINITION | OBJECT
+           |directive @requires(fields: String!) on FIELD_DEFINITION
+           |type Query { node: Node }
+           |interface Node { secret: String }
+           |type Admin implements Node { secret: String @requiresScopes(scopes: [["admin"]]) }
+           |type User implements Node {
+           |  secret: String @authenticated
+           |  visible: String @requires(fields: "... on Node { secret }") @authenticated
+           |  bridge: String @requires(fields: "... on Node { secret }")
+           |}
+           |""".stripMargin
+
+      compositionDiagnostics(
+        Gateway
+          .compose(Subgraph.federation("fragments", unreachableEndpoint, schema))
+          .withPhaseHooks(allowAll)
+      ).map(diagnostics =>
+        assertTrue(
+          diagnostics == List(
+            "[fragments] Field 'User.bridge' does not specify sufficient Federation security requirements for @requires dependency 'User.secret'."
+          )
+        )
+      )
+    },
+    test("rejects variables nested in security requirement values") {
+      val schema =
+        s"""
+           |${federationSchemaPreambleWithQueryRootAt("v2.9", "@requiresScopes", "@policy")}
+           |directive @requiresScopes(scopes: [[String!]!]!) on FIELD_DEFINITION
+           |directive @policy(policies: [[String!]!]!) on FIELD_DEFINITION
+           |type Query {
+           |  nested: String @requiresScopes(scopes: [["read", $$scope]])
+           |  group: String @requiresScopes(scopes: [$$group])
+           |  policy: String @policy(policies: [[$$policy]])
+           |}
+           |""".stripMargin
+
+      compositionDiagnostics(Gateway.compose(Subgraph.federation("values", unreachableEndpoint, schema))).map(
+        diagnostics =>
+          assertTrue(
+            diagnostics == List(
+              "[values] Variable '$group' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.group'.",
+              "[values] Variable '$policy' is not allowed in argument 'policies' on Federation @policy at 'Query.policy'.",
+              "[values] Variable '$scope' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.nested'."
+            )
+          )
+      )
+    },
     test("leaves an unrelated unimported directive with the same local name alone") {
       val schema =
         s"""

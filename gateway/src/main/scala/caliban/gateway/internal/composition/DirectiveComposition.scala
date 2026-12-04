@@ -1,6 +1,6 @@
 package caliban.gateway.internal.composition
 
-import caliban.InputValue
+import caliban.{ InputValue, Value }
 import caliban.InputValue.{ ListValue => InputListValue, ObjectValue => InputObjectValue }
 import caliban.Value._
 import caliban.gateway._
@@ -434,9 +434,23 @@ private[gateway] object DirectiveComposition {
           .orElse(argument.parsedDefaultValue)
           .map(value => argument.name -> canonicalValue(argument._type, value))
       }
-      Right(directive.copy(arguments = ListMap(normalizedArgs: _*)))
+      // Type system directive arguments must be constant, but input validation skips variables in lists and defaults.
+      val variableErrors = normalizedArgs.flatMap { case (name, value) =>
+        variables(value).distinct.map(variable =>
+          s"[$source] Variable '$$$variable' is not allowed in argument '$name' on $label at '${coordinate.display}'."
+        )
+      }
+      Either.cond(variableErrors.isEmpty, directive.copy(arguments = ListMap(normalizedArgs: _*)), variableErrors)
     }
   }
+
+  private def variables(value: InputValue): List[String] =
+    value match {
+      case InputValue.VariableValue(name) => name :: Nil
+      case InputListValue(values)         => values.flatMap(variables)
+      case InputObjectValue(fields)       => fields.values.toList.flatMap(variables)
+      case _: Value                       => Nil
+    }
 
   private def canonicalValue(tpe: __Type, value: InputValue): InputValue =
     tpe.kind match {
