@@ -826,6 +826,10 @@ object OperationCostSpec extends ZIOSpecDefault {
                          invalid("v2.9", "@listSize(assumedSize: 2, sizedFields: [\"page recent\"])")
                            .replace("type Cursor { page: [Book!]! }", "type Cursor { page: [Book!]! recent: [Book!]! }")
                        )
+        constErrors <- diagnostics(
+                         "variable",
+                         invalid("v2.9", "@listSize(slicingArguments: [\"first\", $first], sizedFields: [\"page\"])")
+                       )
         linkErrors  <- diagnostics(
                          "mixed-links",
                          s"""
@@ -845,6 +849,9 @@ object OperationCostSpec extends ZIOSpecDefault {
         emptyErrors.exists(_.contains("sized field '' is not a valid field path")),
         listErrors.exists(_.contains("slicing argument 'filters.first' must resolve to an Int or list argument")),
         leafErrors.exists(_.contains("sized field 'page recent' must not select sibling leaf fields")),
+        constErrors == List(
+          "[variable] Variable '$first' is not allowed in argument 'slicingArguments' on Federation @listSize at 'Query.books'."
+        ),
         linkErrors.exists(_.contains("@cost requires Federation v2.9 or cost spec v0.1"))
       )
     },

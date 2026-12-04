@@ -1843,22 +1843,33 @@ object CompositionSpec extends ZIOSpecDefault {
 
         assertTrue(result.isRight)
       },
-      test("rejects unknown fields before canonicalizing directive input objects") {
+      test("rejects unknown directive input fields and variables in explicit values and defaults") {
         val result = compose(
           CompositionInput(
-            "unknown-input-field",
+            "audit",
             directiveSchema(
-              "input Options { nested: Nested }\n" +
+              "input Options { nested: Nested tags: [String] = [$x] }\n" +
                 "input Nested { known: String }\n" +
-                "type Query { value: String @audit(options: { nested: { known: \"x\", typo: \"y\" } }) }",
-              "directive @audit(options: Options!) on FIELD_DEFINITION"
+                "type Query {\n" +
+                "  value: String @audit(options: { nested: { known: \"x\", typo: \"y\" } })\n" +
+                "  variable: String @audit(options: { nested: { known: $known }, tags: [] }, tags: [])\n" +
+                "  listed: String @audit(options: { tags: [$listed] }, tags: [])\n" +
+                "  defaults: String @audit(options: {})\n" +
+                "}",
+              "directive @audit(options: Options!, tags: [String!] = [\"a\", $tag]) on FIELD_DEFINITION"
             )
           )
         )
 
         assertTrue(
-          result.left.exists(
-            _.exists(message => message.contains("unknown-input-field") && message.contains("typo"))
+          result == Left(
+            List(
+              "[audit] Input field 'typo' is not defined on type 'Nested'.",
+              "[audit] Variable '$listed' is not allowed in argument 'options' on composed directive '@audit' at 'Query.listed'.",
+              "[audit] Variable '$tag' is not allowed in argument 'tags' on composed directive '@audit' at 'Query.defaults'.",
+              "[audit] Variable '$x' is not allowed in argument 'options' on composed directive '@audit' at 'Query.defaults'.",
+              "[audit] Variable 'known' is not defined."
+            )
           )
         )
       },

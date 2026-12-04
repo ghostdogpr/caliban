@@ -28,26 +28,28 @@ private[composition] object SecurityCompilation {
       missingTransitiveDiagnostics(dependencies(graph), graph)
 
   /**
-   * Selections needed to resolve a field. The dependency type is its parent for @requires,
-   * or the declaring context's type for @fromContext.
+   * Selections needed to resolve a field, read from its parent for @requires,
+   * or from the declaring context's type for @fromContext.
    */
   private final case class Dependency(
     source: Source,
     field: FieldCoordinate,
-    dependencyType: String,
-    selections: List[Selection],
-    member: FederationDirective
-  )
+    context: Option[String],
+    selections: List[Selection]
+  ) {
+    def member: FederationDirective =
+      if (context.isEmpty) FederationDirective.Requires else FederationDirective.FromContext
+  }
 
   private def dependencies(graph: ComposedGraph): List[Dependency] =
     graph.sources.flatMap { source =>
       source.requiredFieldSets.toList.map { case (field, selections) =>
-        Dependency(source, field, field.typeName, selections, FederationDirective.Requires)
+        Dependency(source, field, None, selections)
       } ::: source.contexts.contextBindings.toList.flatMap { case (field, arguments) =>
         for {
           argument    <- arguments
           declaration <- source.contexts.declarations if declaration.name == argument.context
-        } yield Dependency(source, field, declaration.typeName, argument.selections, FederationDirective.FromContext)
+        } yield Dependency(source, field, Some(declaration.typeName), argument.selections)
       }
     }
 
@@ -72,35 +74,41 @@ private[composition] object SecurityCompilation {
     def fieldApplications(typeName: String, fieldName: String): List[SecurityDirectiveApplication] =
       graph.securityAt(typeName, Some(fieldName), None)
 
-    // Field sets can select fields hidden from clients, so they resolve against the source schema.
-    def requiredProfiles(
-      source: Source,
-      selections: List[Selection],
-      parentType: String
-    ): List[(String, SecurityProfile)] =
-      selections.flatMap {
-        case field: Selection.Field             =>
-          source.sourceField(parentType, field.name).toList.flatMap { definition =>
-            val outputType = definition._type.innerType.name
-            val required   = SecurityProfile(
-              fieldApplications(parentType, field.name) ::: outputType.toList.flatMap(typeApplications)
-            )
-            (s"$parentType.${field.name}" -> required) ::
-              outputType.toList.flatMap(requiredProfiles(source, field.selectionSet.getOrElse(Nil), _))
-          }
-        case fragment: Selection.InlineFragment =>
-          val selectedType = fragment.typeCondition.fold(parentType)(_.name)
-          (selectedType -> SecurityProfile(typeApplications(selectedType))) ::
-            requiredProfiles(source, fragment.selectionSet, selectedType)
-        case _: Selection.FragmentSpread        => Nil
-      }
-
+    // Clients select the field through one implementation at a time, which only applies its own requirements.
     dependencies.flatMap {
-      case Dependency(source, FieldCoordinate(parentType, fieldName), dependencyType, selections, member) =>
-        val available = SecurityProfile(typeApplications(parentType) ::: fieldApplications(parentType, fieldName))
-        requiredProfiles(source, selections, dependencyType).collect {
-          case (coordinate, required) if !available.implies(required) =>
-            s"[$source] Field '$parentType.$fieldName' does not specify sufficient Federation security requirements for @${member.name} dependency '$coordinate'."
+      case dependency @ Dependency(source, FieldCoordinate(parentType, fieldName), context, selections) =>
+        graph.possibleTypesByName.get(parentType).filter(_.nonEmpty).getOrElse(Set(parentType)).toList.sorted.flatMap {
+          implementation =>
+            val available =
+              SecurityProfile(typeApplications(implementation) ::: fieldApplications(implementation, fieldName))
+            val via       = if (implementation == parentType) "" else s" (via implementation '$implementation')"
+
+            def missing(coordinate: String, required: List[SecurityDirectiveApplication]): List[String] =
+              if (available.implies(SecurityProfile(required))) Nil
+              else
+                s"[$source] Field '$parentType.$fieldName'$via does not specify sufficient Federation security requirements for @${dependency.member.name} dependency '$coordinate'." :: Nil
+
+            // Field sets can select fields hidden from clients, so they resolve against the source schema, where an
+            // implementation of an @interfaceObject is seen as the interface object itself.
+            def visit(selections: List[Selection], sourceType: String, typeName: String): List[String] =
+              selections.flatMap {
+                case field: Selection.Field             =>
+                  source.sourceField(sourceType, field.name).toList.flatMap { definition =>
+                    val outputType = definition._type.innerType.name
+                    missing(
+                      s"$typeName.${field.name}",
+                      fieldApplications(typeName, field.name) ::: outputType.toList.flatMap(typeApplications)
+                    ) ::: outputType.toList.flatMap(name => visit(field.selectionSet.getOrElse(Nil), name, name))
+                  }
+                case fragment: Selection.InlineFragment =>
+                  val narrowed     = fragment.typeCondition.map(_.name).filterNot(graph.acceptsRuntimeType(_, typeName))
+                  val selectedType = narrowed.getOrElse(typeName)
+                  missing(selectedType, typeApplications(selectedType)) :::
+                    visit(fragment.selectionSet, narrowed.getOrElse(sourceType), selectedType)
+                case _: Selection.FragmentSpread        => Nil
+              }
+
+            visit(selections, context.getOrElse(parentType), context.getOrElse(implementation))
         }
     }
   }
