@@ -35,7 +35,7 @@ val zioConfigVersion          = "4.1.3"
 val zqueryVersion             = "0.7.9"
 val zioJsonVersion            = "1.1.3"
 val zioHttpVersion            = "3.12.0"
-val zioOpenTelemetryVersion   = "3.1.21"
+val zioOpenTelemetryVersion   = "3.1.22"
 val zioMetricsVersion         = "2.6.0"
 
 Global / onChangedBuildSource := ReloadOnSourceChanges
