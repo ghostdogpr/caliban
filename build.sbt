@@ -26,7 +26,7 @@ val playVersion               = "3.0.12"
 val playJsonVersion           = "3.0.6"
 val scalafmtVersion           = "3.11.5"
 val sttpVersion               = "4.1.6"
-val tapirVersion              = "1.14.2"
+val tapirVersion              = "1.14.3"
 val zioVersion                = "2.1.27"
 val zioInteropCats2Version    = "22.0.0.0"
 val zioInteropCats3Version    = "23.1.0.15"
@@ -35,7 +35,7 @@ val zioConfigVersion          = "4.1.3"
 val zqueryVersion             = "0.7.9"
 val zioJsonVersion            = "1.1.3"
 val zioHttpVersion            = "3.12.0"
-val zioOpenTelemetryVersion   = "3.1.22"
+val zioOpenTelemetryVersion   = "3.2.0"
 val zioMetricsVersion         = "2.6.0"
 
 Global / onChangedBuildSource := ReloadOnSourceChanges
@@ -317,7 +317,7 @@ lazy val tracing = project
       "dev.zio"         %% "zio-opentelemetry"         % zioOpenTelemetryVersion,
       "dev.zio"         %% "zio-test"                  % zioVersion % Test,
       "dev.zio"         %% "zio-test-sbt"              % zioVersion % Test,
-      "io.opentelemetry" % "opentelemetry-sdk-testing" % "1.68.0"   % Test
+      "io.opentelemetry" % "opentelemetry-sdk-testing" % "1.69.0"   % Test
     )
   )
   .dependsOn(core % "compile->compile;test->test")
