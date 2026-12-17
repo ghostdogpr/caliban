@@ -877,6 +877,11 @@ lazy val enableMimaSettingsJVM =
     mimaBinaryIssueFilters := Seq(
       ProblemFilters.exclude[DirectMissingMethodProblem]("caliban.*.<clinit>"),
       ProblemFilters.exclude[DirectMissingMethodProblem]("mdg.engine.proto.reports.*.<clinit>"),
+      // ScalaPB 1.0 generates a sealed abstract class instead of a sealed trait for each oneof,
+      // and lenses are no longer implicit classes on Scala 3
+      ProblemFilters.exclude[IncompatibleTemplateDefProblem]("mdg.engine.proto.reports.*"),
+      ProblemFilters.exclude[MissingTypesProblem]("mdg.engine.proto.reports.*"),
+      ProblemFilters.exclude[DirectMissingMethodProblem]("mdg.engine.proto.reports.*Lens"),
       // package-private validation helper removed after its last internal caller
       ProblemFilters.exclude[MissingClassProblem]("caliban.validation.FieldMap$FieldMapOps"),
       ProblemFilters.exclude[MissingClassProblem]("caliban.validation.FieldMap$FieldMapOps$"),
