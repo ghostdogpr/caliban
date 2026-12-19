@@ -21,6 +21,7 @@ private[client] object RequestRenderer
   override def unsafeRender(a: List[Selection], state: State, writer: StringBuilder, options: RequestOptions): State = {
     val state0       = SelectionRenderer.RenderState(state, Set.empty)
     val inner        = new StringBuilder()
+    val directives   = new StringBuilder()
     val innerOptions = SelectionRenderer.Options(
       useVariables = options.useVariables,
       dropNullInputValues = options.dropNullInputValues
@@ -34,11 +35,12 @@ private[client] object RequestRenderer
     val state1 = selections.unsafeRender(a, state0, inner, innerOptions)
     val state2 = SelectionRenderer.fragments.unsafeRender(state1.fragments, state1, inner, innerOptions)
     val state3 = if (options.directives.nonEmpty) {
-      writer.append(' ')
-      directivesRenderer.unsafeRender(options.directives, state2, writer, innerOptions)
+      directives.append(' ')
+      directivesRenderer.unsafeRender(options.directives, state2, directives, innerOptions)
     } else state2
 
     variablesRenderer.unsafeRender(state3.variables, (), writer, innerOptions)
+    writer.append(directives)
     writer.append(inner)
     state3.variables
   }
