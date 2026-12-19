@@ -104,7 +104,7 @@ private[client] object SelectionRenderer {
             case (fs: Selection.FragmentSpread) :: rest =>
               if (!first) writer.append(' ')
 
-              val withFragment = state.copy(fragments = state.fragments + fs)
+              val withFragment = state0.copy(fragments = state0.fragments + fs)
               loop(
                 rest,
                 fragmentSpreadInlineRenderer.unsafeRender(fs, withFragment, writer, options),
@@ -114,7 +114,7 @@ private[client] object SelectionRenderer {
               if (!first) writer.append(' ')
               loop(
                 rest,
-                inlineFragmentRenderer.unsafeRender(is, state, writer, options),
+                inlineFragmentRenderer.unsafeRender(is, state0, writer, options),
                 names
               )
           }
