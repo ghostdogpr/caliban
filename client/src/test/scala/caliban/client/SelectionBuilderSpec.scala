@@ -184,10 +184,10 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
               useVariables = true
             )
           assertTrue(
-            s == """query GetCharacter ($name: String!,$value: String!) @yo(value:$value){character(name:"Amos Burton"){name}}"""
+            s == """query GetCharacter($name: String!,$value: String!) @yo(value:$value){character(name:$name){name}}""",
+            variables("name") == __StringValue("Amos Burton"),
+            variables("value") == __StringValue("what's up")
           )
-          assertTrue(variables("name") == __StringValue("Amos Burton")) &&
-          assertTrue(variables("value") == __StringValue("what's up"))
         },
         test("pure fields") {
           val query = Queries.character("Amos Burton")(Character.name ~ SelectionBuilder.pure("Fake")).toGraphQL()
