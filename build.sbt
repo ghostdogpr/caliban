@@ -34,7 +34,7 @@ val zioInteropReactiveVersion = "2.0.2"
 val zioConfigVersion          = "4.1.3"
 val zqueryVersion             = "0.7.9"
 val zioJsonVersion            = "1.1.3"
-val zioHttpVersion            = "3.12.0"
+val zioHttpVersion            = "3.12.1"
 val zioOpenTelemetryVersion   = "3.2.0"
 val zioMetricsVersion         = "2.6.0"
 
