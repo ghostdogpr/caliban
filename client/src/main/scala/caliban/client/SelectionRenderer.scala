@@ -235,7 +235,8 @@ private[client] object SelectionRenderer {
                   else writer.append('(')
                   val value = if (options.dropNullInputValues) v.dropNullValues else v
                   if (options.useVariables) {
-                    val variableName = Argument.generateVariableName(a.name, value, state.variables)
+                    val variableName =
+                      Argument.generateVariableName(a.name, value, Some(a.typeInfo), state.variables, 0)
                     writer.append(a.name)
                     writer.append(':')
                     writer.append('$')
