@@ -137,6 +137,20 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
             variables("name1") == ((__StringValue("Naomi Nagata"), "String!"))
           )
         },
+        test("variables with equal values of different types") {
+          val byId           = Field[RootQuery, Option[String]](
+            "character",
+            OptionOf(Obj(Character.name)),
+            arguments = List(Argument("name", "Amos Burton", "ID!"))
+          )
+          val query          = Queries.character("Amos Burton")(Character.name).withAlias("amos") ~ byId.withAlias("id")
+          val (s, variables) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = true)
+          assertTrue(
+            s == """{amos:character(name:$name){name} id:character(name:$name1){name}}""",
+            variables("name") == ((__StringValue("Amos Burton"), "String!")),
+            variables("name1") == ((__StringValue("Amos Burton"), "ID!"))
+          )
+        },
         test("directives") {
           val query  =
             Queries
