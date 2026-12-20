@@ -269,6 +269,21 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
             query.variables == Map("name" -> __Value.__StringValue("Amos Burton"))
           )
         },
+        test("variables in and before fragments") {
+          val ship      = Field[Role.Captain, String]("shipName", Scalar(), arguments = List(Argument("ship", 1, "Int!")))
+          val nicknames =
+            Field[Character, List[String]]("nicknames", ListOf(Scalar()), arguments = List(Argument("max", 2, "Int!")))
+          val inline    = Queries.character("Amos Burton")(
+            Character.roleOption(onCaptain = Some(ship), onPilot = Some(Role.Pilot.shipName))
+          )
+          val spread    = Queries.character("Amos Burton")(
+            nicknames ~ SelectionBuilder.fragment("CF", "Character")(Character.name)
+          )
+          assertTrue(
+            inline.toGraphQL(useVariables = true).variables.keySet == Set("name", "ship"),
+            spread.toGraphQL(useVariables = true).variables.keySet == Set("name", "max")
+          )
+        },
         test("fragments with directives") {
           assertCompletes
         }
