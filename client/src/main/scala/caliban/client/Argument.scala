@@ -13,19 +13,28 @@ case class Argument[+A](name: String, value: A, typeInfo: String)(implicit encod
 
 object Argument {
 
-  @tailrec
   def generateVariableName(
     name: String,
     value: __Value,
     variables: Map[String, (__Value, String)],
     index: Int = 0
+  ): String =
+    generateVariableName(name, value, None, variables, index)
+
+  @tailrec
+  def generateVariableName(
+    name: String,
+    value: __Value,
+    typeInfo: Option[String],
+    variables: Map[String, (__Value, String)],
+    index: Int
   ): String = {
     val formattedName = if (index > 0) s"$name$index" else name
     variables.get(formattedName) match {
-      case None                       => formattedName
-      case Some((v, _)) if v == value => formattedName
-      case Some(_)                    =>
-        generateVariableName(name, value, variables, index + 1)
+      case None                                                  => formattedName
+      case Some((v, t)) if v == value && typeInfo.forall(_ == t) => formattedName
+      case Some(_)                                               =>
+        generateVariableName(name, value, typeInfo, variables, index + 1)
     }
   }
 
