@@ -535,6 +535,46 @@ object SchemaWriterSpec extends SnapshotTest {
            |""",
         addDerives = true
       )
+    ),
+    test("description with a backslash")(
+      gen("""type Captain { """ + "\"\"\"Matches \\d+\"\"\"" + """ shipName: String! }""").map(result =>
+        assertTrue(result.contains("""@GQLDescription("Matches \\d+")"""))
+      )
+    ),
+    test("union and interface with a custom abstract effect name")(
+      gen(
+        """
+        |directive @lazy on FIELD_DEFINITION
+        |
+        |interface Named {
+        |  name: String! @lazy
+        |}
+        |
+        |union Role = Captain
+        |
+        |type Captain implements Named {
+        |  name: String! @lazy
+        |}""",
+        effect = "G",
+        isEffectTypeAbstract = true
+      ).map(result =>
+        assertTrue(
+          result.contains("sealed trait Role[G[_]]"),
+          result.contains("extends Named[G]"),
+          result.contains("with Role[G]"),
+          !result.contains("F")
+        )
+      )
+    ),
+    test("@newtype on a field and its argument")(
+      gen(
+        s"""
+           |type Foo {
+           |  bar(id: ID! @$NewtypeDirective(name: "BarId")): String @$NewtypeDirective(name: "Bar")
+           |}"""
+      ).map(result =>
+        assertTrue(result.contains("case class Bar(value: String)"), result.contains("case class BarId(value: ID)"))
+      )
     )
   )
 

@@ -180,17 +180,17 @@ object ClientWriter {
               s"(${unionTypes
                   .map(t => s"""${safeTypeName(s"on${t.name}")}: scala.Option[SelectionBuilder[${safeTypeName(t.name)}, $typeLetter]] = None""")
                   .mkString(", ")})",
-              s"${writeType(field.ofType).replace(fieldType, s"scala.Option[$typeLetter]")}",
+              writeTypeAs(field.ofType, s"scala.Option[$typeLetter]"),
               writeTypeBuilder(
                 field.ofType,
-                s"ChoiceOf(Map(${unionTypes.map(t => s""""${t.name}" -> ${safeTypeName(s"on${t.name}")}.fold[FieldBuilder[scala.Option[A]]](NullField)(a => OptionOf(Obj(a)))""").mkString(", ")}))"
+                s"ChoiceOf(Map(${unionTypes.map(t => s""""${t.name}" -> ${safeTypeName(s"on${t.name}")}.fold[FieldBuilder[scala.Option[$typeLetter]]](NullField)(a => OptionOf(Obj(a)))""").mkString(", ")}))"
               )
             )
           } else {
             (
               s"[$typeLetter]",
               s"(${unionTypes.map(t => s"""${safeTypeName(s"on${t.name}")}: SelectionBuilder[${safeTypeName(t.name)}, $typeLetter]""").mkString(", ")})",
-              writeType(field.ofType).replace(fieldType, typeLetter),
+              writeTypeAs(field.ofType, typeLetter),
               writeTypeBuilder(
                 field.ofType,
                 s"ChoiceOf(Map(${unionTypes.map(t => s""""${t.name}" -> Obj(${safeTypeName(s"on${t.name}")})""").mkString(", ")}))"
@@ -202,7 +202,7 @@ object ClientWriter {
             (
               s"[$typeLetter]",
               s"(${safeName(field.name)}: SelectionBuilder[${safeTypeName(getTypeName(field.ofType))}, $typeLetter])",
-              writeType(field.ofType).replace(fieldType, typeLetter),
+              writeTypeAs(field.ofType, typeLetter),
               writeTypeBuilder(field.ofType, s"Obj(${safeName(field.name)})")
             )
           } else if (optionalInterface) {
@@ -211,17 +211,17 @@ object ClientWriter {
               s"(${interfaceTypes
                   .map(t => s"""${safeTypeName(s"on${t.name}")}: scala.Option[SelectionBuilder[${safeTypeName(t.name)}, $typeLetter]] = None""")
                   .mkString(", ")})",
-              s"${writeType(field.ofType).replace(fieldType, s"""scala.Option[$typeLetter]""")}",
+              writeTypeAs(field.ofType, s"scala.Option[$typeLetter]"),
               writeTypeBuilder(
                 field.ofType,
-                s"ChoiceOf(Map(${interfaceTypes.map(t => s""""${t.name}" -> ${safeTypeName(s"on${t.name}")}.fold[FieldBuilder[scala.Option[A]]](NullField)(a => OptionOf(Obj(a)))""").mkString(", ")}))"
+                s"ChoiceOf(Map(${interfaceTypes.map(t => s""""${t.name}" -> ${safeTypeName(s"on${t.name}")}.fold[FieldBuilder[scala.Option[$typeLetter]]](NullField)(a => OptionOf(Obj(a)))""").mkString(", ")}))"
               )
             )
           } else {
             (
               s"[$typeLetter]",
               s"(${interfaceTypes.map(t => s"""${safeTypeName(s"on${t.name}")}: SelectionBuilder[${safeTypeName(t.name)}, $typeLetter]""").mkString(", ")})",
-              writeType(field.ofType).replace(fieldType, typeLetter),
+              writeTypeAs(field.ofType, typeLetter),
               writeTypeBuilder(
                 field.ofType,
                 s"ChoiceOf(Map(${interfaceTypes.map(t => s""""${t.name}" -> Obj(${safeTypeName(s"on${t.name}")})""").mkString(", ")}))"
@@ -232,7 +232,7 @@ object ClientWriter {
           (
             s"[$typeLetter]",
             s"(innerSelection: SelectionBuilder[$fieldType, $typeLetter])",
-            safeFieldTypeReplace(writeType(field.ofType), fieldType, typeLetter),
+            writeTypeAs(field.ofType, typeLetter),
             writeTypeBuilder(field.ofType, "Obj(innerSelection)")
           )
         }
@@ -567,13 +567,14 @@ object ClientWriter {
             interfaceTypes.map(intType => s"${fieldName}On$intType: SelectionBuilder[$intType, $tpe]")
         }.flatten
 
+      val typeLetter                    = getTypeLetter(typesMap)
       val viewClassFields: List[String] =
         fields.map {
           case field @ FieldTypeInfo(_, _, outputType, _, _, _, Some(_)) =>
             val tpeName = genericSelectionFieldTypesMap(field)
             val tpe     =
-              if (outputType.contains("[A]")) outputType.replace("[A]", s"[$tpeName]")
-              else outputType.dropRight(1) + tpeName
+              if (outputType == typeLetter) tpeName
+              else outputType.replace(s"[$typeLetter]", s"[$tpeName]")
             s"${field.name}: $tpe"
 
           case field @ FieldTypeInfo(_, _, outputType, _, _, _, _) =>
@@ -792,25 +793,16 @@ object ClientWriter {
         case _               => ""
       }
 
-    def writeDeprecated(reason: Option[String]): String = {
-      def escapeDoubleQuotes(input: String): String =
-        input.replace("\"", "\\\"")
+    def writeDeprecated(reason: Option[String]): String =
+      reason.fold("@deprecated\n")(body => s"@deprecated(${stringLiteral(body)})\n")
 
-      reason match {
-        case None                              =>
-          "@deprecated\n"
-        case Some(body) if body.contains("\n") =>
-          s"@deprecated($tripleQuotes${escapeDoubleQuotes(body)}$tripleQuotes)\n"
-        case Some(body)                        =>
-          s"@deprecated($doubleQuotes${escapeDoubleQuotes(body)}$doubleQuotes)\n"
-      }
-    }
+    def writeType(t: Type): String = writeTypeAs(t, safeTypeName(getTypeName(t)))
 
-    def writeType(t: Type): String = t match {
-      case NamedType(name, true)   => safeTypeName(name)
-      case NamedType(name, false)  => s"scala.Option[${safeTypeName(name)}]"
-      case ListType(ofType, true)  => s"List[${writeType(ofType)}]"
-      case ListType(ofType, false) => s"scala.Option[List[${writeType(ofType)}]]"
+    def writeTypeAs(t: Type, name: String): String = t match {
+      case NamedType(_, true)      => name
+      case NamedType(_, false)     => s"scala.Option[$name]"
+      case ListType(ofType, true)  => s"List[${writeTypeAs(ofType, name)}]"
+      case ListType(ofType, false) => s"scala.Option[List[${writeTypeAs(ofType, name)}]]"
     }
 
     // recursively transform this type's underlying type to a String
@@ -819,13 +811,6 @@ object ClientWriter {
       case nt: NamedType => nt.copy(name = rewriteAs)
       case lt: ListType  => lt.copy(ofType = typeAsOtherType(lt.ofType, rewriteAs))
     }
-
-    def safeFieldTypeReplace(writtenType: String, fieldType: String, typeLetter: String): String =
-      if (fieldType == "Option") {
-        writtenType.reverse.replaceFirst(fieldType.reverse, typeLetter).reverse
-      } else {
-        writtenType.replace(fieldType, typeLetter)
-      }
 
     def writeTypeBuilder(t: Type, inner: String): String = t match {
       case NamedType(_, true)  => inner

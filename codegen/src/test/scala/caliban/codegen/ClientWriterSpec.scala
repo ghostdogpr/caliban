@@ -638,6 +638,37 @@ object ClientWriterSpec extends SnapshotTest {
             )
           )
         }
+      },
+      test("deprecation reason with backslashes should be properly escaped") {
+        gen("""type Character { name: String! @deprecated(reason: "Matches \\d+") }""")
+          .map(result => assertTrue(result.contains("""@deprecated("Matches \\d+")""")))
+      },
+      test("optional union and interface fields when a type is named A") {
+        gen(
+          """
+             interface I { id: ID! }
+             type A implements I { id: ID! }
+             union U = A
+             type Character {
+               i: I
+               u: U
+             }
+            """,
+          genView = true
+        ).map(result =>
+          assertTrue(
+            result.split("fold\\[FieldBuilder\\[scala.Option\\[AA\\]\\]\\]", -1).length == 3,
+            result.contains(
+              "CharacterView[ISelection, USelection](i: scala.Option[ISelection], u: scala.Option[USelection])"
+            )
+          )
+        )
+      },
+      test("type names contained in List or scala.Option") {
+        gen("""
+             type L { id: ID! }
+             type Character { ls: [L!]! }
+            """).map(result => assertTrue(result.contains("SelectionBuilder[Character, List[A]]")))
       }
     ) @@ TestAspect.parallelN(4)
 }
