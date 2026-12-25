@@ -15,6 +15,7 @@ import caliban.parsing.adt.OperationType.{ Mutation, Query }
 import caliban.parsing.adt.Selection.{ Field, FragmentSpread, InlineFragment }
 import caliban.parsing.adt.Type.{ ListType, NamedType }
 import caliban.parsing.adt._
+import caliban.rendering.DocumentRenderer
 import zio.test.Assertion._
 import zio.test._
 
@@ -1344,6 +1345,15 @@ object ParserSpec extends ZIOSpecDefault {
             )
           )
         }
+      },
+      test("any ignored token can separate keywords") {
+        def render(query: String) = Parser.parseQuery(query).map(DocumentRenderer.render(_))
+        assertTrue(
+          render("extend\n  type Foo { a: Int }") == render("extend type Foo { a: Int }"),
+          render("extend  schema { query: Q }") == render("extend schema { query: Q }"),
+          render("extend # comment\ndirective@a @b") == render("extend directive @a @b"),
+          render("directive@a on FIELD") == render("directive @a on FIELD")
+        )
       },
       test("parse directive on VARIABLE_DEFINITION") {
         val gqlInputExtension = "directive @test on VARIABLE_DEFINITION"

@@ -166,10 +166,10 @@ object Parsers extends SelectionParsers {
     directives.map(SchemaExtension(_, None, None, None))
 
   def schemaExtension(implicit ev: P[Any]): P[SchemaExtension] =
-    "extend schema" ~/ (NoCut(schemaExtensionWithOptionalDirectivesAndOperations) | schemaExtensionWithDirectives)
+    "extend" ~ "schema" ~/ (NoCut(schemaExtensionWithOptionalDirectivesAndOperations) | schemaExtensionWithDirectives)
 
   def scalarTypeExtension(implicit ev: P[Any]): P[ScalarTypeExtension] =
-    ("extend scalar" ~/ name ~ directives).map { case (name, directives) =>
+    ("extend" ~ "scalar" ~/ name ~ directives).map { case (name, directives) =>
       ScalarTypeExtension(name, directives)
     }
 
@@ -207,7 +207,7 @@ object Parsers extends SelectionParsers {
     }
 
   def objectTypeExtension(implicit ev: P[Any]): P[ObjectTypeExtension] =
-    "extend type" ~/ (
+    "extend" ~ "type" ~/ (
       NoCut(objectTypeExtensionWithOptionalInterfacesOptionalDirectivesAndFields) |
         NoCut(objectTypeExtensionWithOptionalInterfacesAndDirectives) |
         objectTypeExtensionWithInterfaces
@@ -224,7 +224,7 @@ object Parsers extends SelectionParsers {
     }
 
   def interfaceTypeExtension(implicit ev: P[Any]): P[InterfaceTypeExtension] =
-    "extend interface" ~/ (
+    "extend" ~ "interface" ~/ (
       NoCut(interfaceTypeExtensionWithOptionalDirectivesAndFields) |
         interfaceTypeExtensionWithDirectives
     )
@@ -240,7 +240,7 @@ object Parsers extends SelectionParsers {
     }
 
   def unionTypeExtension(implicit ev: P[Any]): P[UnionTypeExtension] =
-    "extend union" ~/
+    "extend" ~ "union" ~/
       (NoCut(unionTypeExtensionWithOptionalDirectivesAndUnionMembers) | unionTypeExtensionWithDirectives)
 
   def enumTypeExtensionWithOptionalDirectivesAndValues(implicit ev: P[Any]): P[EnumTypeExtension] =
@@ -255,7 +255,7 @@ object Parsers extends SelectionParsers {
     }
 
   def enumTypeExtension(implicit ev: P[Any]): P[EnumTypeExtension] =
-    ("extend enum" ~/ (NoCut(enumTypeExtensionWithOptionalDirectivesAndValues) | enumTypeExtensionWithDirectives))
+    ("extend" ~ "enum" ~/ (NoCut(enumTypeExtensionWithOptionalDirectivesAndValues) | enumTypeExtensionWithDirectives))
 
   def inputObjectTypeExtensionWithOptionalDirectivesAndFields(implicit ev: P[Any]): P[InputObjectTypeExtension] =
     (name ~ directives.? ~ "{" ~ argumentDefinition.rep ~ "}").map { case (name, directives, fields) =>
@@ -268,7 +268,7 @@ object Parsers extends SelectionParsers {
     }
 
   def inputObjectTypeExtension(implicit ev: P[Any]): P[InputObjectTypeExtension] =
-    "extend input" ~/ (
+    "extend" ~ "input" ~/ (
       NoCut(inputObjectTypeExtensionWithOptionalDirectivesAndFields) |
         inputObjectTypeExtensionWithDirectives
     )
@@ -322,7 +322,7 @@ object Parsers extends SelectionParsers {
 
   def directiveDefinition(implicit ev: P[Any]): P[DirectiveDefinition] =
     (
-      stringValue.? ~ "directive @" ~/ name ~ argumentDefinitions.? ~ directives.? ~ "repeatable".!.? ~ "on" ~ ("|".? ~ directiveLocation) ~ ("|" ~ directiveLocation).rep
+      stringValue.? ~ "directive" ~ "@" ~/ name ~ argumentDefinitions.? ~ directives.? ~ "repeatable".!.? ~ "on" ~ ("|".? ~ directiveLocation) ~ ("|" ~ directiveLocation).rep
     ).map { case (description, name, args, directives, repeatable, firstLoc, otherLoc) =>
       DirectiveDefinition(
         description.map(_.value),
@@ -335,7 +335,7 @@ object Parsers extends SelectionParsers {
     }
 
   def directiveExtension(implicit ev: P[Any]): P[DirectiveExtension] =
-    ("extend directive @" ~/ name ~ directive.rep(1)).map { case (name, directives) =>
+    ("extend" ~ "directive" ~ "@" ~/ name ~ directive.rep(1)).map { case (name, directives) =>
       DirectiveExtension(name, directives.toList)
     }
 

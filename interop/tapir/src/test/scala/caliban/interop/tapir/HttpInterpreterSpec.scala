@@ -52,6 +52,12 @@ object HttpInterpreterSpec extends ZIOSpecDefault {
         case other                 => assertTrue(false).label(s"expected a successful decode but got $other")
       }
     },
+    test("matches the federated tracing header name whatever its case") {
+      assertTrue(
+        TapirAdapter.isFtv1Header(Header("Apollo-Federation-Include-Trace", "ftv1")),
+        !TapirAdapter.isFtv1Header(Header("apollo-federation-include-trace", "ftv2"))
+      )
+    },
     test("scopes incoming request headers around HTTP and upload interpreter execution") {
       import StreamConstructor.zioStreams
       val interpreter = interpreterOf(

@@ -4,7 +4,7 @@ import caliban.schema.{ GenericSchema, Schema }
 import services.{ InventoryService, UserService }
 
 @GQLInterfaceObject
-@GQLKey("email")
+@GQLKey("id")
 case class Inventory(
   id: ID,
   deprecatedProducts: List[DeprecatedProduct]

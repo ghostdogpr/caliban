@@ -58,8 +58,8 @@ private[caliban] object SchemaValidator {
              "The mutation root operation type is optional; if it is not provided, the service does not support mutations. If it is provided, it must be an Object type."
            )
       _ <- failWhen(rootType.subscriptionType.exists(_.kind != OBJECT))(
-             "The mutation root subscription is not an object type.",
-             "The mutation root subscription type is optional; if it is not provided, the service does not support subscriptions. If it is provided, it must be an Object type."
+             "The subscription root operation is not an object type.",
+             "The subscription root operation type is optional; if it is not provided, the service does not support subscriptions. If it is provided, it must be an Object type."
            )
       _ <- failWhen(rootType.queryType.kind != OBJECT)(
              "The query root operation is not an object type.",

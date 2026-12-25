@@ -6,7 +6,7 @@ import caliban.TestUtils._
 import caliban.TestUtils.InvalidSchemas._
 import caliban.introspection.adt._
 import caliban.schema.Annotations.{ GQLDefault, GQLOneOfInput }
-import caliban.schema.{ ArgBuilder, Schema, Types }
+import caliban.schema.{ ArgBuilder, RootType, Schema, Types }
 import caliban.schema.Schema.auto._
 import caliban.schema.ArgBuilder.auto._
 import caliban.{ GraphQL, RootResolver }
@@ -427,6 +427,13 @@ object ValidationSchemaSpec extends ZIOSpecDefault {
             check(
               graphQL(resolverQueryNoObject),
               "The query root operation is not an object type."
+            )
+          },
+          test("subscription root type not an object") {
+            val rootType = RootType(objectWithFields("a", "b"), None, Some(Types.string))
+            assertTrue(
+              SchemaValidator.validateRootType(rootType).left.map(_.msg) ==
+                Left("The subscription root operation is not an object type.")
             )
           },
           test("input field is deprecated and non null with no default value") {

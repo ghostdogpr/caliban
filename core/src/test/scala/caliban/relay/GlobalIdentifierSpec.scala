@@ -125,6 +125,25 @@ object GlobalIdentifierSpec extends ZIOSpecDefault {
           )
         )
       )
+    },
+    test("introspect the interfaces of wrapped types") {
+      val augmented = api @@
+        RelaySupport.withGlobalIdentifiers[ID](shipResolver, characterResolver)
+
+      augmented.interpreterUnsafe
+        .execute(
+          """{
+            | query: __type(name: "Query") { fields { type { interfaces { name } } } }
+            | ship: __type(name: "Ship") { interfaces { name } }
+            |}""".stripMargin
+        )
+        .map(response =>
+          assertTrue(
+            response.errors.isEmpty,
+            response.data.toString ==
+              """{"query":{"fields":[{"type":{"interfaces":null}},{"type":{"interfaces":null}},{"type":{"interfaces":[]}}]},"ship":{"interfaces":[{"name":"Node"}]}}"""
+          )
+        )
     }
   )
 

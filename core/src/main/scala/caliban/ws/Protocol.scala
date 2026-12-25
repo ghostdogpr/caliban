@@ -165,7 +165,7 @@ object Protocol {
                                  output.offer(Left(GraphQLWSClose(4400, s"Unsupported operation: $unsupported")))
                              }.interruptible
                                .orElse(
-                                 generateId(None).flatMap(uuid => output.offer(Right(connectionError(Some(uuid.toString)))))
+                                 generateId(None).flatMap(uuid => output.offer(Right(connectionError(uuid))))
                                )
                                .ensuring(subscriptions.untrackAll)
                                .provideEnvironment(env)

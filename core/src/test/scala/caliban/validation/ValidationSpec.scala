@@ -97,7 +97,11 @@ object ValidationSpec extends ZIOSpecDefault {
         )
         ZIO
           .foreach(queries)(check(_, error, Map("skip" -> BooleanValue(false))))
-          .map(_.reduce(_ && _))
+          .map(_.reduce(_ && _)) &&
+        check(
+          "subscription { deleteCharacters @skip(if: true) }",
+          "Subscription uses @skip or @include on its root selection set."
+        )
       },
       test("subscription root selection set check visits shared fragments once") {
         val depth     = 30

@@ -7,6 +7,9 @@ import zio._
 import zio.stream.ZStream
 import zio.test._
 
+import java.util.UUID
+import scala.util.Try
+
 object ProtocolSpec extends ZIOSpecDefault {
 
   private case class Query(secret: String)
@@ -145,6 +148,14 @@ object ProtocolSpec extends ZIOSpecDefault {
           _     <- pipe(initNoPayload).take(1).runDrain
           seen  <- calls.get
         } yield assertTrue(seen.toSet == Set("h1", "h2"))
+      },
+      test("an input stream failure is sent as an error message with a UUID as id") {
+        for {
+          pipe <- Protocol.GraphQLWS.make(interpreter, None, WebSocketHooks.empty[Any, CalibanError])
+          out  <- pipe(initNoPayload ++ ZStream.fail(new RuntimeException("boom"))).collectRight
+                    .filter(_.`type` == "error")
+                    .runHead
+        } yield assertTrue(out.flatMap(_.id).exists(id => Try(UUID.fromString(id)).isSuccess))
       },
       test("@defer sends the initial response, then each incremental payload, as next messages") {
         runDeferred(Protocol.GraphQLWS, "subscribe").map(frames =>
