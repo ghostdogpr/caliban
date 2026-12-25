@@ -1,73 +1,52 @@
 package caliban.wrappers
 
 import caliban.wrappers.SubscriptionManager.CallbackProtocol
-import caliban.{ CalibanError, GraphQLResponse }
 import zio._
 
+import java.net.URI
+
 /**
- * A [[CallbackProtocol]] that records every message it is asked to emit, so that tests can assert on the exchange
- * without standing up an HTTP endpoint. The config each message was emitted with is captured too, which makes the
- * config parsed out of the request extensions observable.
+ * A [[SubscriptionManager.CallbackProtocol]] that records every message it is asked to send, so that tests can assert
+ * on the exchange without an HTTP endpoint.
  */
 final class TestCallbackProtocol private (
-  queue: Queue[TestCallbackProtocol.Message],
-  recorded: Ref[Chunk[TestCallbackProtocol.Message]],
-  checkSucceeds: Ref[Boolean],
-  nextError: Ref[Option[CalibanError]]
+  queue: Queue[CallbackMessage],
+  recorded: Ref[Chunk[(URI, CallbackMessage)]],
+  rejected: Ref[CallbackMessage => Boolean]
 ) extends CallbackProtocol {
-  import TestCallbackProtocol.Message
 
-  private def record(message: Message): UIO[Unit] =
-    recorded.update(_ :+ message) *> queue.offer(message).unit
-
-  def check(implicit config: CallbackConfig): IO[Unit, Unit] =
-    record(Message.Check(config)) *> ZIO.unlessZIODiscard(checkSucceeds.get)(ZIO.fail(()))
-
-  def next(response: GraphQLResponse[CalibanError])(implicit config: CallbackConfig): IO[CalibanError, Unit] =
-    record(Message.Next(config, response)) *> nextError.get.flatMap {
-      case Some(error) => ZIO.fail(error)
-      case None        => ZIO.unit
-    }
-
-  def complete(errors: Option[List[CalibanError]])(implicit config: CallbackConfig): UIO[Unit] =
-    record(Message.Complete(config, errors))
+  def send(url: URI, message: CallbackMessage): Task[Unit] =
+    recorded.update(_ :+ (url -> message)) *> queue.offer(message) *>
+      ZIO.whenZIO(rejected.get.map(_(message)))(ZIO.fail(new RuntimeException("rejected"))).unit
 
   /** All messages recorded so far, in emission order. */
-  def messages: UIO[Chunk[Message]] = recorded.get
+  def messages: UIO[Chunk[CallbackMessage]] = recorded.get.map(_.map(_._2))
+
+  /** The URLs that received a message. */
+  def urls: UIO[Set[URI]] = recorded.get.map(_.map(_._1).toSet)
 
   /** Semantically blocks until `n` further messages have been emitted, and returns them. */
-  def awaitMessages(n: Int): UIO[Chunk[Message]] = queue.takeBetween(n, n)
+  def awaitMessages(n: Int): UIO[Chunk[CallbackMessage]] = queue.takeBetween(n, n)
 
   /** Semantically blocks until one further message has been emitted. */
-  def awaitMessage: UIO[Message] = queue.take
+  def awaitMessage: UIO[CallbackMessage] = queue.take
 
-  /** Makes every subsequent `check` fail, as a router would once it no longer knows the subscription. */
-  def failChecks: UIO[Unit] = checkSucceeds.set(false)
-
-  /** Makes every subsequent `next` fail with `error`. */
-  def failNextWith(error: CalibanError): UIO[Unit] = nextError.set(Some(error))
+  /** Rejects the matching messages from now on, as a router does once it no longer knows the subscription. */
+  def reject(messages: PartialFunction[CallbackMessage, Unit]): UIO[Unit] = rejected.set(messages.isDefinedAt)
 }
 
 object TestCallbackProtocol {
 
-  sealed trait Message extends Product with Serializable
-  object Message {
-    final case class Check(config: CallbackConfig)                                        extends Message
-    final case class Next(config: CallbackConfig, payload: GraphQLResponse[CalibanError]) extends Message
-    final case class Complete(config: CallbackConfig, errors: Option[List[CalibanError]]) extends Message
-  }
-
   val make: UIO[TestCallbackProtocol] =
     for {
-      queue    <- Queue.unbounded[Message]
-      recorded <- Ref.make(Chunk.empty[Message])
-      check    <- Ref.make(true)
-      nextErr  <- Ref.make(Option.empty[CalibanError])
-    } yield new TestCallbackProtocol(queue, recorded, check, nextErr)
+      queue    <- Queue.unbounded[CallbackMessage]
+      recorded <- Ref.make(Chunk.empty[(URI, CallbackMessage)])
+      rejected <- Ref.make[CallbackMessage => Boolean](_ => false)
+    } yield new TestCallbackProtocol(queue, recorded, rejected)
 
   /**
    * Builds a [[SubscriptionManager]] backed by `protocol` and runs `f` with it, inside a scope that is closed once `f`
-   * completes. Mirrors how an adapter would build the manager once for the lifetime of the server.
+   * completes. Mirrors how a server would build the manager once for its lifetime.
    */
   def withManager[E, A](
     protocol: CallbackProtocol

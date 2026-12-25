@@ -135,6 +135,20 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
         val accept = Header(HeaderNames.Accept, "application/graphql-response+json, application/json;callbackSpec=1.0")
         assertTrue(mediaTypeOf(accept, queryResponse) == graphqlResponseJson)
       },
+      test("answers a rejected callback with a 400, whichever media type is negotiated") {
+        val rejected = GraphQLResponse(Value.NullValue, List(CalibanError.ExecutionError("Protocol check failed")))
+        val response = GraphQLResponseContext.markCallbackRejected.as(rejected)
+        val router   = Header(HeaderNames.Accept, "application/json, application/graphql-response+json")
+        for {
+          json <- executed(List(callbackSpecAccept), response)
+          both <- executed(List(callbackSpecAccept, router), response)
+        } yield assertTrue(
+          json._1 == MediaType.ApplicationJson,
+          json._2 == StatusCode.BadRequest,
+          both._1 == graphqlResponseJson,
+          both._2 == StatusCode.BadRequest
+        )
+      },
       test("prefers SSE when the router also accepts it") {
         val accept = Header(HeaderNames.Accept, "text/event-stream, application/json;callbackSpec=1.0")
         assertTrue(mediaTypeOf(accept, queryResponse) == MediaType.TextEventStream)

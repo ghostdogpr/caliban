@@ -1,81 +1,37 @@
 package caliban.federation.subgraph
 
-import caliban.federation.subgraph.SttpCallbackProtocol.{ Check, Complete, Next }
-import caliban.{ CalibanError, GraphQLResponse, ResponseValue }
-import caliban.wrappers.{ CallbackConfig, SubscriptionManager }
-import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec
-import com.github.plokhotnyuk.jsoniter_scala.macros.{ CodecMakerConfig, JsonCodecMaker }
-import sttp.client4.{ basicRequest, ignore, Backend, Request }
+import caliban.CalibanError
+import caliban.wrappers.CallbackMessage
+import caliban.wrappers.SubscriptionManager.CallbackProtocol
+import sttp.client4._
 import sttp.client4.jsoniter._
 import sttp.model.Uri
-import zio.{ IO, Task, UIO }
+import zio.{ Task, ZIO, ZLayer }
 
-case class SttpCallbackProtocol(backend: Backend[Task]) extends SubscriptionManager.CallbackProtocol {
-  private val baseRequest = basicRequest
-    .header("subscription-protocol", "callback/1.0")
+import java.net.URI
 
-  private def callbackReq(implicit config: CallbackConfig): Request[Unit] =
-    baseRequest
-      .post(Uri.unsafeParse(config.callbackUrl))
-      .response(ignore)
-
-  def check(implicit config: CallbackConfig): IO[Unit, Unit] =
-    backend
-      .send(
-        callbackReq
-          .body(asJson(Check(id = config.subscriptionId, verifier = config.verifier)))
+/**
+ * Sends the messages of the Apollo callback protocol with an sttp backend.
+ */
+final case class SttpCallbackProtocol(backend: Backend[Task]) extends CallbackProtocol {
+  def send(url: URI, message: CallbackMessage): Task[Unit] =
+    ZIO.suspend {
+      backend.send(
+        basicRequest
+          .header(CallbackMessage.ProtocolHeader, CallbackMessage.ProtocolVersion)
+          .post(Uri(url))
+          .body(asJson(message))
+          .response(ignore)
       )
-      .orElseFail(())
-      .filterOrFail(_.code.isSuccess)(())
-      .unit
-
-  def next(response: GraphQLResponse[CalibanError])(implicit config: CallbackConfig): IO[CalibanError, Unit] =
-    backend
-      .send(
-        callbackReq.body(
-          asJson(Next(id = config.subscriptionId, verifier = config.verifier, payload = response))
-        )
-      )
-      .unit
-      .mapError(error => CalibanError.ExecutionError(error.getMessage, innerThrowable = Some(error)))
-
-  def complete(errors: Option[List[CalibanError]])(implicit config: CallbackConfig): UIO[Unit] =
-    backend
-      .send(
-        callbackReq.body(
-          asJson(Complete(id = config.subscriptionId, verifier = config.verifier, errors = errors))
-        )
-      )
-      .ignore
+    }.flatMap { response =>
+      ZIO
+        .fail(CalibanError.ExecutionError(s"The callback endpoint replied with status ${response.code.code}"))
+        .unless(response.code.isSuccess)
+        .unit
+    }
 }
 
 object SttpCallbackProtocol {
-
-  final case class Message(
-    action: String,
-    id: String,
-    verifier: String,
-    errors: Option[List[CalibanError]],
-    payload: Option[GraphQLResponse[CalibanError]],
-    kind: String = "subscription"
-  )
-
-  object Message {
-    implicit val jsoniterCodec: JsonValueCodec[Message] =
-      JsonCodecMaker.make(CodecMakerConfig.withTransientDefault(false))
-  }
-
-  object Check {
-    def apply(id: String, verifier: String): Message = Message("check", id, verifier, None, None)
-  }
-
-  object Next {
-    def apply(id: String, verifier: String, payload: GraphQLResponse[CalibanError]): Message =
-      Message("next", id, verifier, None, Some(payload))
-  }
-
-  object Complete {
-    def apply(id: String, verifier: String, errors: Option[List[CalibanError]]): Message =
-      Message("complete", id, verifier, errors, None)
-  }
+  val live: ZLayer[Backend[Task], Nothing, CallbackProtocol] =
+    ZLayer.fromFunction(SttpCallbackProtocol(_: Backend[Task]))
 }
