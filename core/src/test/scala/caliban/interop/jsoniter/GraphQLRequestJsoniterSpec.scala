@@ -1,6 +1,6 @@
 package caliban.interop.jsoniter
 
-import caliban.{ GraphQLRequest, TestUtils, Value }
+import caliban.{ GraphQLRequest, Value }
 import com.github.plokhotnyuk.jsoniter_scala.core.{ readFromString, writeToString }
 import zio.test.Assertion.equalTo
 import zio.test.{ assert, assertTrue, ZIOSpecDefault }

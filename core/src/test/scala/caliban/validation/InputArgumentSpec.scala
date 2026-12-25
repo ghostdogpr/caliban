@@ -77,13 +77,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
             |}""".stripMargin
 
         for {
-          int <- gql.interpreter
-          res <- int.executeRequest(
-                   GraphQLRequest(
-                     query = Some(query),
-                     variables = Some(Map())
-                   )
-                 )
+          res <- execute(query)
         } yield assertTrue(
           res.errors == List(
             CalibanError.ValidationError(
@@ -101,13 +95,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("bool" -> Value.StringValue("true")))
-                     )
-                   )
+            res <- execute(query, Map("bool" -> Value.StringValue("true")))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -124,13 +112,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("bool" -> Value.BooleanValue(true)))
-                     )
-                   )
+            res <- execute(query, Map("bool" -> Value.BooleanValue(true)))
           } yield assertTrue(res.errors == List())
         }
       ),
@@ -142,13 +124,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("string" -> Value.BooleanValue(false)))
-                     )
-                   )
+            res <- execute(query, Map("string" -> Value.BooleanValue(false)))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -165,13 +141,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("string" -> Value.StringValue("value")))
-                     )
-                   )
+            res <- execute(query, Map("string" -> Value.StringValue("value")))
           } yield assertTrue(res.errors == List())
         }
       ),
@@ -183,13 +153,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("int" -> Value.StringValue("invalid")))
-                     )
-                   )
+            res <- execute(query, Map("int" -> Value.StringValue("invalid")))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -206,13 +170,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("int" -> Value.IntValue(1)))
-                     )
-                   )
+            res <- execute(query, Map("int" -> Value.IntValue(1)))
           } yield assertTrue(res.errors == List())
         }
       ),
@@ -224,13 +182,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("float" -> Value.StringValue("invalid")))
-                     )
-                   )
+            res <- execute(query, Map("float" -> Value.StringValue("invalid")))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -247,13 +199,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("float" -> Value.IntValue.IntNumber(1)))
-                     )
-                   )
+            res <- execute(query, Map("float" -> Value.IntValue.IntNumber(1)))
           } yield assertTrue(res.errors == List())
         },
         test("valid coercion (long -> float)") {
@@ -263,13 +209,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("float" -> Value.IntValue.LongNumber(1L)))
-                     )
-                   )
+            res <- execute(query, Map("float" -> Value.IntValue.LongNumber(1L)))
           } yield assertTrue(res.errors == List())
         },
         test("valid coercion (bigint -> float)") {
@@ -279,13 +219,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("float" -> Value.IntValue.BigIntNumber(BigInt(1))))
-                     )
-                   )
+            res <- execute(query, Map("float" -> Value.IntValue.BigIntNumber(BigInt(1))))
           } yield assertTrue(res.errors == List())
         }
       ),
@@ -297,13 +231,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("enum" -> Value.IntValue(2)))
-                     )
-                   )
+            res <- execute(query, Map("enum" -> Value.IntValue(2)))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -320,13 +248,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("enum" -> Value.StringValue("Valid")))
-                     )
-                   )
+            res <- execute(query, Map("enum" -> Value.StringValue("Valid")))
           } yield assertTrue(res.errors == List())
         }
       ),
@@ -338,13 +260,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("list" -> InputValue.ListValue(List(Value.IntValue(2)))))
-                     )
-                   )
+            res <- execute(query, Map("list" -> InputValue.ListValue(List(Value.IntValue(2)))))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -361,13 +277,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("list" -> Value.IntValue(2)))
-                     )
-                   )
+            res <- execute(query, Map("list" -> Value.IntValue(2)))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -384,13 +294,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(Map("list" -> InputValue.ListValue(List(Value.StringValue("valid")))))
-                     )
-                   )
+            res <- execute(query, Map("list" -> InputValue.ListValue(List(Value.StringValue("valid")))))
           } yield assertTrue(res.errors == List())
         },
         // test cases from http://spec.graphql.org/October2021/#sec-List.Input-Coercion
@@ -576,21 +480,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(
-                         Map(
-                           "input" -> InputValue.ObjectValue(
-                             Map(
-                               "int" -> Value.StringValue("invalid")
-                             )
-                           )
-                         )
-                       )
-                     )
-                   )
+            res <- execute(query, Map("input" -> InputValue.ObjectValue(Map("int" -> Value.StringValue("invalid")))))
           } yield assertTrue(
             res.errors == List(
               CalibanError.ValidationError(
@@ -607,21 +497,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
               |}""".stripMargin
 
           for {
-            int <- gql.interpreter
-            res <- int.executeRequest(
-                     GraphQLRequest(
-                       query = Some(query),
-                       variables = Some(
-                         Map(
-                           "input" -> InputValue.ObjectValue(
-                             Map(
-                               "int" -> Value.IntValue(2)
-                             )
-                           )
-                         )
-                       )
-                     )
-                   )
+            res <- execute(query, Map("input" -> InputValue.ObjectValue(Map("int" -> Value.IntValue(2)))))
           } yield assertTrue(res.errors == List())
         },
         // test cases from http://spec.graphql.org/October2021/#sec-Input-Objects.Input-Coercion
@@ -714,7 +590,7 @@ object InputArgumentSpec extends ZIOSpecDefault {
             )
           )
         },
-        test("""{ a: $var, b: 123 } + {} -> { a: null, b: 123 }""") {
+        test("""{ a: $var, b: 123 } + {} -> { b: 123 }""") {
           val query = """
             query QueryName($var: String) {
               exampleObject(input: { a: $var, b: 123 }) { a, b }

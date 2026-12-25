@@ -9,7 +9,6 @@ import java.time.format.DateTimeFormatter
 
 object CalibanClientTimeSupportSpec extends ZIOSpecDefault {
 
-  // Helper methods to summon and use the implicits from companion objects
   private def encode[A: ArgEncoder](value: A): __Value =
     implicitly[ArgEncoder[A]].encode(value)
 
@@ -132,15 +131,12 @@ object CalibanClientTimeSupportSpec extends ZIOSpecDefault {
           val date            = LocalDate.of(2025, 7, 26)
           val dateAsString    = "26-07-2025"
 
-          // 1. Define local implicits using the NEW, more convenient helper functions.
           implicit val customEncoder: ArgEncoder[LocalDate] =
             ArgEncoder.temporalEncoder(customFormatter)
 
-          // Pass the standard LocalDate.parse method reference, which matches the expected signature.
           implicit val customDecoder: ScalarDecoder[LocalDate] =
             ScalarDecoder.temporalDecoder("LocalDate", customFormatter)(LocalDate.parse)
 
-          // 2. Test the custom encoder and decoder
           val encoded = encode(date)
           val decoded = decode[LocalDate](__StringValue(dateAsString))
 

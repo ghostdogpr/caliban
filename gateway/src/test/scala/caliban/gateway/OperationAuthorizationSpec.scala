@@ -4,7 +4,7 @@ import caliban.Value.StringValue
 import caliban.InputValue.ObjectValue
 import caliban.gateway.GatewayTestSupport._
 import caliban.gateway.PhaseHooks.{ Denial, Rejection }
-import caliban.{ CalibanError, GraphQLRequest, GraphQLResponse }
+import caliban.{ CalibanError, GraphQLRequest }
 import zio._
 import zio.test._
 
@@ -24,9 +24,6 @@ object OperationAuthorizationSpec extends ZIOSpecDefault {
     operationName = Some("Value"),
     variables = Some(Map("input" -> StringValue("hello")))
   )
-
-  private def executionCause(response: GraphQLResponse[CalibanError]): Option[Throwable] =
-    response.errors.collectFirst { case error: CalibanError.ExecutionError => error.innerThrowable }.flatten
 
   def spec = suite("OperationAuthorizationSpec")(
     test("resolves an identifier and evaluates policy with both environments and FiberRef context") {
@@ -145,7 +142,8 @@ object OperationAuthorizationSpec extends ZIOSpecDefault {
         PhaseHooks.authorization[Any](_ => throw denial),
         PhaseHooks.authorization[Any](_ => ZIO.fail(denial).ensuring(ZIO.dieMessage("private-finalizer"))),
         PhaseHooks.authorization[Any](_ => ZIO.fail(CalibanError.ValidationError("private-reason", ""))),
-        PhaseHooks.authorization[Any](_ => ZIO.fail(Rejection("Private.", "PRIVATE")))
+        PhaseHooks.authorization[Any](_ => ZIO.fail(Rejection("Private.", "PRIVATE"))),
+        PhaseHooks.authorization[Any](_ => ZIO.dieMessage("policy-secret"))
       )
       for {
         remote                 <- stub(okResponse)
@@ -166,27 +164,9 @@ object OperationAuthorizationSpec extends ZIOSpecDefault {
         results.tail.forall(_.errors.map(_.msg) == List("Operation authorization failed.")),
         outcomes == PhaseHooks.Outcome.RequestError +: Vector.fill(hooks.size - 1)(PhaseHooks.Outcome.InternalError),
         results.tail.forall(_.errors.forall(codeOf(_).isEmpty)),
-        sent.isEmpty
-      )
-    },
-    test("masks policy defects") {
-      val secretPolicy = "policy-secret"
-
-      for {
-        remote        <- stub(okResponse)
-        policyRuntime <-
-          remoteGateway(remote.endpoint)
-            .withPhaseHooks(
-              PhaseHooks.authorization[Any](_ => ZIO.dieMessage(secretPolicy))
-            )
-            .interpreter
-        policyResult  <- policyRuntime.executeRequest(request)
-        sent          <- remote.requests.get
-        policyCause    = executionCause(policyResult)
-      } yield assertTrue(
-        policyResult.errors.map(_.msg) == List("Operation authorization failed."),
-        policyCause.exists(_.getMessage == secretPolicy),
-        !policyResult.errors.exists(_.msg.contains(secretPolicy)),
+        results.last.errors.collect { case error: CalibanError.ExecutionError =>
+          error.innerThrowable.map(_.getMessage)
+        } == List(Some("policy-secret")),
         sent.isEmpty
       )
     },

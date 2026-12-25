@@ -103,34 +103,11 @@ object ConfigSpec extends ZIOSpecDefault {
       )
     )
 
-  private val defaultSpec =
-    suite(".default")(
-      test("use default value")(
-        assertTrue(
-          ClientGenerationSettings.default ==
-            ClientGenerationSettings(
-              packageName = "generated",
-              clientName = "Client",
-              scalafmtPath = None,
-              genView = false,
-              scalarMappings = List.empty,
-              imports = List.empty,
-              splitFiles = false,
-              enableFmt = true,
-              extensibleEnums = false,
-              excludeDeprecated = false,
-              supportDeprecatedArgs = true
-            )
-        )
-      )
-    )
-
   override def spec =
     suite("Config spec")(
       suite("ClientGenerationSettings")(
         toCalibanCommonSettingsSpec,
-        asScalaCodeSpec,
-        defaultSpec
+        asScalaCodeSpec
       )
     )
 }

@@ -78,18 +78,6 @@ object ReloadableGatewaySpec extends ZIOSpecDefault {
 
   def spec = suite("Reloadable gateway")(
     test("reload terminates active subscriptions promptly and unstarted streams use the new generation") {
-      object Api extends GenericSchema[Any] {
-        import auto._
-        final case class Query(local: Boolean)
-        final case class Subscription(event: ZStream[Any, Throwable, Int])
-        def api(stream: ZStream[Any, Throwable, Int]) = graphQL(
-          RootResolver(
-            queryResolver = Some(Query(true)),
-            mutationResolver = Option.empty[Unit],
-            subscriptionResolver = Some(Subscription(stream))
-          )
-        )
-      }
       for {
         remote        <- source()
         opened        <- Promise.make[Nothing, Unit]
@@ -98,7 +86,12 @@ object ReloadableGatewaySpec extends ZIOSpecDefault {
                            1
                          ) ++ ZStream.never)
         runtime       <- Gateway
-                           .compose(remote.subgraph, Subgraph.graphql("local", Api.api(stream)))
+                           .compose(
+                             remote.subgraph,
+                             Subgraph
+                               .graphql("local", subscriptionGraph(stream))
+                               .transform(SchemaTransformation.renameField("Query", "value", "local"))
+                           )
                            .reloadableForTest
         request        = GraphQLRequest(query = Some("subscription { event }"))
         prepared      <- runtime.executeRequest(request)
@@ -316,7 +309,6 @@ object ReloadableGatewaySpec extends ZIOSpecDefault {
         recovered <- poll(runtime)
       } yield assertTrue(
         failed.contains("Unable to load subgraph schemas."),
-        !failed.toString.contains("secret"),
         result.errors.isEmpty,
         recovered.isEmpty
       )

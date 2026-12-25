@@ -126,12 +126,7 @@ object RoutePlanningSpec extends ZIOSpecDefault {
       for {
         products <- stub(productRootResponse)
         reviews  <- stub("""{"data":{"_entities":[{"reviews":[{"body":"good"}]}]}}""")
-        runtime  <- Gateway
-                      .compose(
-                        Subgraph.federation("products", products.endpoint, productsSchema),
-                        Subgraph.federation("reviews", reviews.endpoint, reviewsSchema)
-                      )
-                      .interpreter
+        runtime  <- productsAndReviews(products, reviews, productsSchema, reviewsSchema).interpreter
         plan     <- runtime.explain("{ product { reviews { body } } }")
         response <- runtime.execute("{ product { reviews { body } } }")
         sent     <- reviews.requests.get

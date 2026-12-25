@@ -12,148 +12,31 @@ object CachingSpec extends ZIOSpecDefault {
 
   val spec = suite("CachingWrapperSpec")(
     test("publicly cached type") {
-      val query = """query { publicCachedType { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=60, public")
-            )
-          )
-        )
-      }
+      checkHeader("""query { publicCachedType { field } }""", "max-age=60, public")
     },
     test("privately cached type") {
-      val query = """query { privateCachedType { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=60, private")
-            )
-          )
-        )
-      }
+      checkHeader("""query { privateCachedType { field } }""", "max-age=60, private")
     },
     test("publicly cached type with field override") {
-      val query = """query { publicCachedOverrideField { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=30, public")
-            )
-          )
-        )
-      }
+      checkHeader("""query { publicCachedOverrideField { field } }""", "max-age=30, public")
     },
     test("privately cached type with field override") {
-      val query = """query { privateCachedOverrideField { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=30, private")
-            )
-          )
-        )
-      }
+      checkHeader("""query { privateCachedOverrideField { field } }""", "max-age=30, private")
     },
     test("most restrictive field wins") {
-      val query = """query { mostRestrictiveField { field field2 } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=30, private")
-            )
-          )
-        )
-      }
+      checkHeader("""query { mostRestrictiveField { field field2 } }""", "max-age=30, private")
     },
     test("most restrictive nested field wins") {
-      val query = """query { mostRestrictiveNestedField { field { field } } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=30, public")
-            )
-          )
-        )
-      }
+      checkHeader("""query { mostRestrictiveNestedField { field { field } } }""", "max-age=30, public")
     },
     test("override field") {
-      val query = """query { overrideField { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=10, private")
-            )
-          )
-        )
-      }
+      checkHeader("""query { overrideField { field } }""", "max-age=10, private")
     },
     test("disable caching") {
-      val query = """query { disableCaching { field } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("no-store")
-            )
-          )
-        )
-      }
+      checkHeader("""query { disableCaching { field } }""", "no-store")
     },
     test("inherited fields") {
-      val query = """query { inheritedField { field { field } } }"""
-      for {
-        res <- api.interpreter.flatMap(_.execute(query))
-      } yield {
-        val extensions = res.extensions.flatMap(_.fields.collectFirst { case ("cacheControl", v) => v })
-        assertTrue(
-          extensions.get == ResponseValue.ObjectValue(
-            List(
-              "version"    -> IntValue(2),
-              "httpHeader" -> StringValue("max-age=60, public")
-            )
-          )
-        )
-      }
+      checkHeader("""query { inheritedField { field { field } } }""", "max-age=60, public")
     },
     test("fragments spread inside fragments") {
       for {
@@ -161,6 +44,12 @@ object CachingSpec extends ZIOSpecDefault {
       } yield assertTrue(res.data.toString == TestUtils.nestedResult(30))
     } @@ TestAspect.timeout(30.seconds)
   )
+
+  private def checkHeader(query: String, header: String) =
+    api.interpreter.flatMap(_.execute(query)).map { response =>
+      val expected = ResponseValue.ObjectValue(List("version" -> IntValue(2), "httpHeader" -> StringValue(header)))
+      assertTrue(response.extensions.map(_.fields).contains(List("cacheControl" -> expected)))
+    }
 
   object Fixture {
     import Schema.auto._

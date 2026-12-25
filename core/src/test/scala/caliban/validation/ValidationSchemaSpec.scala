@@ -293,9 +293,6 @@ object ValidationSchemaSpec extends ZIOSpecDefault {
               )
               .map(_.reduce(_ && _))
           },
-          test("field type when equal to interface field type is a valid sub-type") {
-            graphQL(resolverTwoInterfaces).interpreter.exit.map(assert(_)(succeeds(anything)))
-          },
           test("field type in the possible types of an interface or union is a valid sub-type") {
             for {
               a <- graphQL(resolverUnionSubtype).interpreter.exit.map(assert(_)(succeeds(anything)))

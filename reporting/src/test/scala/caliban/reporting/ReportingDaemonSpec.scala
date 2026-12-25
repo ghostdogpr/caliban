@@ -55,13 +55,10 @@ object ReportingDaemonSpec extends ZIOSpecDefault {
     val defaultResponse: (SchemaReportingRef[?], Boolean, List[Invocation]) => IO[ReportingError, ReportingResponse] =
       (_, _, _) => ZIO.succeed(ReportingResponse(false, 0.seconds))
 
-    def live(
-      respond: (SchemaReportingRef[?], Boolean, List[Invocation]) => IO[ReportingError, ReportingResponse] =
-        defaultResponse
-    ): ZLayer[Any, Nothing, FakeSchemaReporter with SchemaReporter] = ZLayer.fromZIOEnvironment {
+    val live: ZLayer[Any, Nothing, FakeSchemaReporter with SchemaReporter] = ZLayer.fromZIOEnvironment {
       for {
         _invocations <- Ref.make[List[Invocation]](Nil)
-        r            <- Ref.make(respond)
+        r            <- Ref.make(defaultResponse)
       } yield {
         val reporter = new FakeSchemaReporter(_invocations, r)
 
@@ -78,12 +75,6 @@ object ReportingDaemonSpec extends ZIOSpecDefault {
     FakeSchemaReporter.whenReport((_, _, _) => effect)
 
   val schemaRef = SchemaReportingRef.make(api, "test@test")
-
-  // Scenarios
-  // Call returns a non-2xx response (should retry after 20 seconds)
-  // Call returns an error (should stop retrying and just print an error)
-  // Call returns a 200 requesting the schema on the next call (without delay)
-  // Call returns a 200 without requesting schema on the next call (with delay).
 
   override def spec = suite("SchemaReporting")(
     test("non-2xx response should retry after 20 seconds")(
@@ -127,29 +118,23 @@ object ReportingDaemonSpec extends ZIOSpecDefault {
         assertTrue(c2.size == 2) &&
         assertTrue(c2.head.withSchema)
     ),
-    test("If true was received then next request should send the schema")(for {
-      ref   <- schemaRef
-      latch <- Promise.make[Nothing, Unit]
-      _     <- FakeSchemaReporter.whenReport {
-                 case (_, _, prev) if prev.isEmpty => ZIO.succeed(ReportingResponse(true, 10.seconds))
-                 case _                            => ZIO.succeed(ReportingResponse(false, 60.seconds))
-               }
-      _     <- ZIO.scoped(ReportingDaemon.register(ref) *> latch.await).fork
-      c1    <- TestClock.adjust(5.seconds) *> FakeSchemaReporter.invocations
-      _     <- TestClock.adjust(1.minute) *> latch.succeed(())
-      c2    <- FakeSchemaReporter.invocations
-    } yield assertTrue(c1.size == 1) && assertTrue(c2.size == 2)),
-    test("If false was received the next payload shouldn't include the schema")(for {
-      ref   <- schemaRef
-      latch <- Promise.make[Nothing, Unit]
-      _     <- FakeSchemaReporter.whenReport {
-                 case (_, _, prev) if prev.isEmpty => ZIO.succeed(ReportingResponse(false, 10.seconds))
-                 case _                            => ZIO.succeed(ReportingResponse(false, 60.seconds))
-               }
-      _     <- ZIO.scoped(ReportingDaemon.register(ref) *> latch.await).fork
-      c1    <- TestClock.adjust(5.seconds) *> FakeSchemaReporter.invocations
-      _     <- TestClock.adjust(1.minute) *> latch.succeed(())
-      c2    <- FakeSchemaReporter.invocations
-    } yield assertTrue(c1.size == 1) && assertTrue(c2.size == 2))
-  ).provideLayer(FakeSchemaReporter.live() >+> ReportingDaemon.live)
+    suite("The response decides whether the next request sends the schema")(
+      List(true, false).map { withSchema =>
+        test(withSchema.toString)(
+          for {
+            ref   <- schemaRef
+            latch <- Promise.make[Nothing, Unit]
+            _     <- FakeSchemaReporter.whenReport {
+                       case (_, _, prev) if prev.isEmpty => ZIO.succeed(ReportingResponse(withSchema, 10.seconds))
+                       case _                            => ZIO.succeed(ReportingResponse(false, 60.seconds))
+                     }
+            _     <- ZIO.scoped(ReportingDaemon.register(ref) *> latch.await).fork
+            c1    <- TestClock.adjust(5.seconds) *> FakeSchemaReporter.invocations
+            _     <- TestClock.adjust(1.minute) *> latch.succeed(())
+            c2    <- FakeSchemaReporter.invocations
+          } yield assertTrue(c1.size == 1, c2.size == 2, c2.headOption.map(_.withSchema).contains(withSchema))
+        )
+      }
+    )
+  ).provideLayer(FakeSchemaReporter.live >+> ReportingDaemon.live)
 }

@@ -144,16 +144,6 @@ private[gateway] object GatewayTestSupport {
   ): URIO[GatewayHttpClient, IO[SupergraphAcquisitionError, Document]] =
     ZIO.serviceWithZIO[GatewayHttpClient](client => SupergraphAcquisition.make(source, client))
 
-  /** Fails with the acquisition error, or dies describing what happened instead. */
-  def acquisitionFailure[A](exit: Exit[SupergraphAcquisitionError, A]): UIO[SupergraphAcquisitionError] =
-    exit match {
-      case Exit.Failure(cause) =>
-        ZIO
-          .fromOption(cause.failureOption)
-          .orDieWith(_ => new AssertionError(s"expected a typed failure, got: ${cause.prettyPrint}"))
-      case Exit.Success(value) => ZIO.die(new AssertionError(s"expected a failure, got: $value"))
-    }
-
   implicit final class TestGatewayOps[R](private val gateway: Gateway[R]) extends AnyVal {
 
     /** One-second polls with no jitter; sources without a published floor accept any interval. */
@@ -594,16 +584,6 @@ private[gateway] object GatewayTestSupport {
   def subscriptionGateway(events: ZStream[Any, Throwable, Int]): Gateway[Any] =
     Gateway.compose(Subgraph.graphql("local", subscriptionGraph(events)))
 
-  def localValueGraph(effect: UIO[String]) = {
-    object LocalApi extends GenericSchema[Any] {
-      import auto._
-      final case class Query(localValue: UIO[String])
-      implicit val querySchema: Schema[Any, Query] = gen
-      val api                                      = graphQL(RootResolver(Query(effect)))
-    }
-    LocalApi.api
-  }
-
   def subscriptionGraph(events: ZStream[Any, Throwable, Int]): GraphQL[Any] = {
     object SubscriptionApi extends GenericSchema[Any] {
       import auto._
@@ -622,43 +602,8 @@ private[gateway] object GatewayTestSupport {
     SubscriptionApi.api
   }
 
-  /**
-   * Attaches the same handler to every phase that reports a [[PhaseHooks.Result]].
-   */
-  private trait PhaseRecorder {
-    def handler[Ev <: PhaseHooks.Event]: PhaseHandler[Any, Ev, PhaseHooks.Result]
-  }
-
-  private def everyResultPhase(recorder: PhaseRecorder, notified: PhaseHooks.Event => UIO[Unit]): PhaseHooks[Any] =
-    PhaseHooks.subscriptionSetup(recorder.handler) ++
-      PhaseHooks.subscriptionEvent(recorder.handler) ++
-      PhaseHooks.subscriptionTerminated(notified) ++
-      PhaseHooks.subscriptionAdmission(notified) ++
-      PhaseHooks.execution(recorder.handler) ++
-      PhaseHooks.preparation(recorder.handler) ++
-      PhaseHooks.subgraphCall(recorder.handler) ++
-      PhaseHooks.attempt(recorder.handler) ++
-      PhaseHooks.completion(recorder.handler) ++
-      PhaseHooks.cacheAccess(recorder.handler)
-
-  /**
-   * Records every lifecycle event the gateway reaches, in order.
-   *
-   * The hooks are an ordinary [[PhaseHooks]] value, so a spec that needs targeted behaviour composes it rather than
-   * rebuilding the recorder: `gateway.withPhaseHooks(hooks ++ PhaseHooks.SubscriptionSetup(handler))`.
-   */
   def recordEvents: UIO[(Ref[Vector[PhaseHooks.Event]], PhaseHooks[Any])] =
-    Ref.make(Vector.empty[PhaseHooks.Event]).map { events =>
-      val hooks = everyResultPhase(
-        new PhaseRecorder {
-          def handler[Ev <: PhaseHooks.Event]: PhaseHandler[Any, Ev, PhaseHooks.Result] =
-            PhaseHandler.incomingDiscard((event: Ev) => events.update(_ :+ event))
-        },
-        event => events.update(_ :+ event)
-      )
-
-      (events, hooks)
-    }
+    recordEventsAndResults.map { case (events, _, hooks) => (events, hooks) }
 
   /**
    * Records every lifecycle event on entry, and on exit the [[PhaseHooks.Result]] each one completed with,
@@ -675,15 +620,22 @@ private[gateway] object GatewayTestSupport {
       events  <- Ref.make(Vector.empty[PhaseHooks.Event])
       results <- Ref.make(Vector.empty[(PhaseHooks.Event, PhaseHooks.Result)])
     } yield {
-      val hooks = everyResultPhase(
-        new PhaseRecorder {
-          def handler[Ev <: PhaseHooks.Event]: PhaseHandler[Any, Ev, PhaseHooks.Result] =
-            PhaseHandler((event: Ev) => events.update(_ :+ event).as((event, ())))((event, _, result) =>
-              results.update(_ :+ (event -> result))
-            )
-        },
-        event => events.update(_ :+ event)
-      )
+      def handler[Ev <: PhaseHooks.Event]: PhaseHandler[Any, Ev, PhaseHooks.Result] =
+        PhaseHandler((event: Ev) => events.update(_ :+ event).as((event, ())))((event, _, result) =>
+          results.update(_ :+ (event -> result))
+        )
+      val notify                                                                    = (event: PhaseHooks.Event) => events.update(_ :+ event)
+
+      val hooks = PhaseHooks.subscriptionSetup(handler) ++
+        PhaseHooks.subscriptionEvent(handler) ++
+        PhaseHooks.subscriptionTerminated(notify) ++
+        PhaseHooks.subscriptionAdmission(notify) ++
+        PhaseHooks.execution(handler) ++
+        PhaseHooks.preparation(handler) ++
+        PhaseHooks.subgraphCall(handler) ++
+        PhaseHooks.attempt(handler) ++
+        PhaseHooks.completion(handler) ++
+        PhaseHooks.cacheAccess(handler)
 
       (events, results, hooks)
     }

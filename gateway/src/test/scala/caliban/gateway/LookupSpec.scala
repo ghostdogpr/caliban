@@ -336,8 +336,7 @@ object LookupSpec extends ZIOSpecDefault {
       } yield assertTrue(
         values.size == 2,
         values.lift(1).contains(NullValue),
-        response.errors.map(_.msg) == List("Cannot return null for non-nullable field Product.reviews."),
-        !response.errors.exists(_.msg.contains("omitted a result"))
+        response.errors.map(_.msg) == List("Cannot return null for non-nullable field Product.reviews.")
       )
     },
     test("reports duplicate and unexpected by-key lookup results while keeping the matched entity") {

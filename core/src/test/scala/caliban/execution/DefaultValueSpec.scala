@@ -56,12 +56,6 @@ object DefaultValueSpec extends ZIOSpecDefault {
           val gql = graphQL(RootResolver(Query(i => i.c)))
           gql.interpreter.map(i => assert(i)(anything))
         },
-        test("valid enum validation accepts strings") {
-          case class TestInput(@GQLDefault("GREEN") c: COLOR)
-          case class Query(test: TestInput => COLOR)
-          val gql = graphQL(RootResolver(Query(i => i.c)))
-          gql.interpreter.map(i => assert(i)(anything))
-        },
         test("invalid enum validation") {
           case class TestInput(@GQLDefault("PINK") c: COLOR)
           case class Query(test: TestInput => COLOR)

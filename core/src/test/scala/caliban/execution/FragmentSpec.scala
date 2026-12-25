@@ -14,6 +14,23 @@ import zio._
 import zio.test._
 
 object FragmentSpec extends ZIOSpecDefault {
+  private sealed trait DogCommand
+  private case object SIT  extends DogCommand
+  private case object HEEL extends DogCommand
+  private case class DefaultArgs(@GQLDefault("SIT") value: DogCommand)
+  private case class Dog(doesKnowCommand: DogCommand => Boolean, sits: DefaultArgs => Boolean)
+  private case class DogQuery(dog: Dog)
+
+  private def executeDogQuery(query: String, variables: Map[String, InputValue] = Map.empty) =
+    graphQL(RootResolver(DogQuery(Dog(_ => true, _ => true)))).interpreter
+      .flatMap(_.execute(query, variables = variables))
+
+  private def hasConflict(response: GraphQLResponse[CalibanError], message: String): Boolean =
+    response.errors.exists {
+      case e: CalibanError.ValidationError => e.msg.contains(message)
+      case _                               => false
+    }
+
   override def spec =
     suite("FragmentSpec")(
       test("fragments") {
@@ -199,7 +216,7 @@ object FragmentSpec extends ZIOSpecDefault {
         for {
           int <- gql.interpreter
           res <- int.execute(query)
-        } yield assert(res.errors.headOption)(isSome(anything))
+        } yield assertTrue(hasConflict(res, "conflicting types"))
       },
       test("inline fragment selection with same arguments") {
         sealed trait Union
@@ -238,9 +255,7 @@ object FragmentSpec extends ZIOSpecDefault {
         for {
           int <- gql.interpreter
           res <- int.execute(query)
-        } yield assert(res.errors.headOption)(
-          isSome(anything)
-        )
+        } yield assertTrue(hasConflict(res, "different arguments"))
       },
       test("nested argument conflict on plain fields when a fragment is present") {
         case class Nested(x: Int => String)
@@ -258,8 +273,7 @@ object FragmentSpec extends ZIOSpecDefault {
           int <- gql.interpreter
           res <- int.execute(query)
         } yield assertTrue(
-          res.errors.collectFirst { case e: CalibanError.ValidationError => e.msg }
-            .exists(_.contains("different arguments"))
+          hasConflict(res, "different arguments")
         )
       },
       test("field-merge conflict is detected on a mutation operation") {
@@ -279,8 +293,7 @@ object FragmentSpec extends ZIOSpecDefault {
           int <- gql.interpreter
           res <- int.execute(query)
         } yield assertTrue(
-          res.errors.collectFirst { case e: CalibanError.ValidationError => e.msg }
-            .exists(_.contains("different arguments"))
+          hasConflict(res, "different arguments")
         )
       },
       test("nested response shapes conflict below mutually-exclusive fragments") {
@@ -303,8 +316,7 @@ object FragmentSpec extends ZIOSpecDefault {
           int <- gql.interpreter
           res <- int.execute(query)
         } yield assertTrue(
-          res.errors.collectFirst { case e: CalibanError.ValidationError => e.msg }
-            .exists(_.contains("conflicting types"))
+          hasConflict(res, "conflicting types")
         )
       },
       test("nested response shapes conflict across different object types") {
@@ -328,8 +340,7 @@ object FragmentSpec extends ZIOSpecDefault {
           int <- gql.interpreter
           res <- int.execute(query)
         } yield assertTrue(
-          res.errors.collectFirst { case e: CalibanError.ValidationError => e.msg }
-            .exists(_.contains("conflicting types"))
+          hasConflict(res, "conflicting types")
         )
       },
       test("nested fragment selection on the same type") {
@@ -443,18 +454,11 @@ object FragmentSpec extends ZIOSpecDefault {
             for {
               interpreter <- gql.interpreter
               res         <- interpreter.execute(query)
-            } yield assert(res.errors.headOption)(isSome(anything))
+            } yield assertTrue(hasConflict(res, "are different fields"))
           }
         ),
         suite("args")(
           test("identical fields with args") {
-            sealed trait DogCommand
-            case object SIT extends DogCommand
-            case class Dog(doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
             val query =
               """
                 |fragment mergeIdenticalFieldsWithIdenticalArgs on Dog {
@@ -467,19 +471,9 @@ object FragmentSpec extends ZIOSpecDefault {
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query)
-            } yield assertTrue(res.errors.isEmpty)
+            executeDogQuery(query).map(res => assertTrue(res.errors.isEmpty))
           },
           test("identical fields with identical values") {
-            sealed trait DogCommand
-            case object SIT extends DogCommand
-            case class Dog(doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
             val query =
               """
                 |fragment mergeIdenticalFieldsWithIdenticalValues on Dog {
@@ -492,20 +486,9 @@ object FragmentSpec extends ZIOSpecDefault {
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query, variables = Map("dogCommand" -> StringValue("SIT")))
-            } yield assertTrue(res.errors.isEmpty)
+            executeDogQuery(query, Map("dogCommand" -> StringValue("SIT"))).map(res => assertTrue(res.errors.isEmpty))
           },
-          test("identical fields with args") {
-            sealed trait DogCommand
-            case object SIT  extends DogCommand
-            case object HEEL extends DogCommand
-            case class Dog(doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
+          test("conflicting values") {
             val query =
               """
                 |fragment conflictingArgsOnValues on Dog {
@@ -518,85 +501,58 @@ object FragmentSpec extends ZIOSpecDefault {
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query)
-            } yield assert(res.errors.headOption)(isSome(anything))
+            executeDogQuery(query).map(res => assertTrue(hasConflict(res, "different arguments")))
           },
           test("conflicting value and arg") {
-            sealed trait DogCommand
-            case object SIT extends DogCommand
-            case class Dog(doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
             val query =
               """
                 |fragment conflictingArgsValueAndVar on Dog {
                 |   doesKnowCommand(value: SIT)
                 |   doesKnowCommand(value: $dogCommand)
                 |}
-                |query DogQuery($dogCommand: DogCommand){
+                |query DogQuery($dogCommand: DogCommand!){
                 |  dog {
                 |    ...conflictingArgsValueAndVar
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query, variables = Map("dogCommand" -> StringValue("SIT")))
-            } yield assert(res.errors.headOption)(isSome(anything))
+            executeDogQuery(query, Map("dogCommand" -> StringValue("SIT"))).map(res =>
+              assertTrue(hasConflict(res, "different arguments"))
+            )
           },
           test("conflicting args") {
-            sealed trait DogCommand
-            case object SIT extends DogCommand
-            case class Dog(doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
             val query =
               """
                 |fragment conflictingArgsWithVars on Dog {
                 |   doesKnowCommand(value: $varOne)
                 |   doesKnowCommand(value: $varTwo)
                 |}
-                |query DogQuery($varOne: DogCommand, $varTwo: DogCommand){
+                |query DogQuery($varOne: DogCommand!, $varTwo: DogCommand!){
                 |  dog {
                 |    ...conflictingArgsWithVars
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query, variables = Map("dogCommand" -> StringValue("SIT")))
-            } yield assert(res.errors.headOption)(isSome(anything))
+            executeDogQuery(query, Map("varOne" -> StringValue("SIT"), "varTwo" -> StringValue("SIT"))).map(res =>
+              assertTrue(hasConflict(res, "different arguments"))
+            )
           },
-          test("conflicting args") {
-            sealed trait DogCommand
-            case object SIT extends DogCommand
-            case class Dog(@GQLDefault("SIT") doesKnowCommand: DogCommand => Boolean)
-
-            case class Query(dog: Dog)
-            val gql = graphQL(RootResolver(Query(Dog(_ => true))))
-
+          test("conflicting arg and default value") {
             val query =
               """
                 |fragment differingArgs on Dog {
-                |   doesKnowCommand(value: $dogCommand)
-                |   doesKnowCommand
+                |   sits(value: $dogCommand)
+                |   sits
                 |}
-                |query DogQuery($dogCommand: DogCommand){
+                |query DogQuery($dogCommand: DogCommand!){
                 |  dog {
                 |    ...differingArgs
                 |  }
                 |}""".stripMargin
 
-            for {
-              interpreter <- gql.interpreter
-              res         <- interpreter.execute(query, variables = Map("dogCommand" -> StringValue("SIT")))
-            } yield assert(res.errors.headOption)(isSome(anything))
+            executeDogQuery(query, Map("dogCommand" -> StringValue("SIT"))).map(res =>
+              assertTrue(hasConflict(res, "different arguments"))
+            )
           }
         ),
         suite("different types")(
@@ -694,8 +650,7 @@ object FragmentSpec extends ZIOSpecDefault {
               interpreter <- gql.interpreter
               res         <- interpreter.execute(query)
             } yield assertTrue(
-              res.errors.collectFirst { case e: CalibanError.ValidationError => e.msg }
-                .exists(_.contains("conflicting types"))
+              hasConflict(res, "conflicting types")
             )
           }
         )

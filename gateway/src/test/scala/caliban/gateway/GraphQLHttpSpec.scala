@@ -46,6 +46,13 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       remoteErrorMessages
     )
 
+  private def managedExecutor[R](
+    endpoint: URL,
+    http: GatewayHttpClient,
+    config: RemoteGraphQLConfig[R] = RemoteGraphQLConfig.default
+  ) =
+    RemoteSubgraphExecutor.make("remote", endpoint, http, config, PhaseHooks.empty)
+
   private def call[R](
     endpoint: URL,
     http: GatewayHttpClient,
@@ -86,7 +93,28 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
     } yield BlockedEndpoint(uri, calls, started, release)
 
   def spec = suite("GraphQLHttpSpec")(
-    test("classifies status, media type, malformed envelopes, and redirects") {
+    test("rejects unusable statuses, media types, and bodies") {
+      val graphQLType = Some("application/graphql-response+json")
+      val cases       = List(
+        (Status.ServiceUnavailable, Some("application/json"), okResponse, HttpFailure(503)),
+        (Status.ServiceUnavailable, Some("text/plain"), "overloaded", HttpFailure(503)),
+        (Status.ServiceUnavailable, None, "overloaded", HttpFailure(503)),
+        (Status.Ok, graphQLType, "{", InvalidResponse),
+        (Status.Ok, graphQLType, """{"data":{"value":"ok"},"hasNext":true}""", InvalidResponse),
+        (Status.Ok, graphQLType, """{"errors":[]}""", InvalidResponse),
+        (Status.Ok, graphQLType, invalidResponse, InvalidResponse),
+        (Status.Ok, graphQLType, "", InvalidResponse),
+        (Status.Ok, Some("text/plain"), okResponse, UnsupportedMediaType)
+      )
+
+      for {
+        http    <- GatewayHttpClient.make
+        results <- ZIO.foreach(cases) { case (status, mediaType, body, _) =>
+                     fixed(status, mediaType, body).flatMap(call(_, http))
+                   }
+      } yield assertTrue(results.map(_.left.toOption) == cases.map { case (_, _, _, failure) => Some(failure) })
+    },
+    test("accepts GraphQL envelopes on any status, keeps partial data, and refuses redirects") {
       for {
         http                <- GatewayHttpClient.make
         graphQlError        <- fixed(
@@ -106,31 +134,18 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
                                  Some("application/graphql-response+json"),
                                  """{"errors":[{"message":"invalid"}]}"""
                                )
-        legacyFailure       <- fixed(Status.ServiceUnavailable, Some("application/json"), okResponse)
-        textFailure         <- fixed(Status.ServiceUnavailable, Some("text/plain"), "overloaded")
-        untypedFailure      <- fixed(Status.ServiceUnavailable, None, "overloaded")
-        malformed           <- fixed(Status.Ok, Some("application/graphql-response+json"), "{")
         malformedMetadata   <- fixed(
                                  Status.Ok,
                                  Some("application/graphql-response+json"),
                                  """{"data":{"value":null},"errors":[{"message":"failed","path":"value"}]}"""
-                               )
-        incremental         <- fixed(
-                                 Status.Ok,
-                                 Some("application/graphql-response+json"),
-                                 """{"data":{"value":"ok"},"hasNext":true}"""
                                )
         malformedEntries    <- fixed(
                                  Status.Ok,
                                  Some("application/graphql-response+json"),
                                  """{"data":{"value":"ok"},"errors":[{"message":"warning","path":["value",1.5]},{"path":["value"]}]}"""
                                )
-        emptyErrors         <- fixed(Status.Ok, Some("application/graphql-response+json"), """{"errors":[]}""")
         emptyErrorsWithData <-
           fixed(Status.Ok, Some("application/graphql-response+json"), """{"data":{"value":"ok"},"errors":[]}""")
-        unexpected          <- fixed(Status.Ok, Some("application/graphql-response+json"), invalidResponse)
-        empty               <- fixed(Status.Ok, Some("application/graphql-response+json"), "")
-        unsupported         <- fixed(Status.Ok, Some("text/plain"), okResponse)
         redirectCalls       <- Ref.make(0)
         redirectTarget      <- postEndpoint("graphql-http")(_ => redirectCalls.update(_ + 1).as(Response.json(okResponse)))
         redirect            <- postEndpoint("graphql-http")(_ =>
@@ -147,18 +162,9 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         partialResult       <- call(partialSuccess, http, remoteErrorMessages = true)
         legacyPartialResult <- call(legacyPartial, http)
         invalidResult       <- call(invalidRequest, http, remoteErrorMessages = true)
-        statusResult        <- call(legacyFailure, http)
-        textStatusResult    <- call(textFailure, http)
-        untypedStatusResult <- call(untypedFailure, http)
-        malformedResult     <- call(malformed, http)
         metadataResult      <- call(malformedMetadata, http)
         entriesResult       <- call(malformedEntries, http, remoteErrorMessages = true)
-        emptyErrorsResult   <- call(emptyErrors, http)
         withDataResult      <- call(emptyErrorsWithData, http)
-        unexpectedResult    <- call(unexpected, http)
-        incrementalResult   <- call(incremental, http)
-        emptyResult         <- call(empty, http)
-        unsupportedResult   <- call(unsupported, http)
         redirectResult      <- call(redirect, http)
         followed            <- redirectCalls.get
         metadataPreserved    = metadataResult.exists(response =>
@@ -175,22 +181,13 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         ),
         legacyPartialResult.exists(_.data == ObjectValue(List("value" -> StringValue("ok")))),
         invalidResult.exists(_.errors.map(_.msg) == List("invalid")),
-        statusResult == Left(HttpFailure(503)),
-        textStatusResult == Left(HttpFailure(503)),
-        untypedStatusResult == Left(HttpFailure(503)),
-        malformedResult == Left(InvalidResponse),
         metadataPreserved,
         entriesResult.exists(response =>
           response.data == ObjectValue(List("value" -> StringValue("ok"))) && response.errors.size == 2
         ),
-        emptyErrorsResult == Left(InvalidResponse),
         withDataResult.exists(response =>
           response.data == ObjectValue(List("value" -> StringValue("ok"))) && response.errors.isEmpty
         ),
-        unexpectedResult == Left(InvalidResponse),
-        incrementalResult == Left(InvalidResponse),
-        emptyResult == Left(InvalidResponse),
-        unsupportedResult == Left(UnsupportedMediaType),
         redirectResult == Left(RedirectResponse),
         followed == 0
       )
@@ -283,15 +280,11 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
                     )
         response <- runtime.executeRequest(outbound)
         sent     <- captured.await
-        rendered  = response.errors.map(_.msg).mkString(" ")
       } yield assertTrue(
         sent._1 == outbound.copy(extensions = None),
         sent._2.get("Content-Type").exists(_.startsWith("application/json; charset=utf-8")),
         sent._2.get("Accept").exists(_.contains("application/graphql-response+json")),
-        response.errors.map(_.msg) == List("Remote GraphQL request failed."),
-        !rendered.contains("source-secret"),
-        !rendered.contains("한국어-secret"),
-        !rendered.contains("extension-secret")
+        response.errors.map(_.msg) == List("Remote GraphQL request failed.")
       )
     },
     test("releases response streams once on success, failure, size failure, timeout, and interruption") {
@@ -570,9 +563,8 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       )
     },
     test("masks effectful header failures without dispatching the source call") {
-      val secret = "header-provider-secret"
       val config = RemoteGraphQLConfig.default.withExecutionHeadersZIO(
-        ZIO.fail(new RuntimeException(secret))
+        ZIO.fail(new RuntimeException("header-provider-secret"))
       )
 
       for {
@@ -580,11 +572,9 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         runtime  <- remoteGateway(remote.endpoint, config = config).interpreter
         response <- runtime.executeRequest(request)
         sent     <- remote.requests.get
-        rendered  = response.errors.map(_.msg).mkString(" ")
       } yield assertTrue(
         sent.isEmpty,
-        response.errors.map(_.msg) == List("Remote GraphQL request failed."),
-        !rendered.contains(secret)
+        response.errors.map(_.msg) == List("Remote GraphQL request failed.")
       )
     },
     test("retains effectful header and transport failure causes") {
@@ -661,8 +651,6 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       } yield assertTrue(started.nonEmpty, calls == 2, responses.forall(_.errors.isEmpty))
     },
     test("shares failures and removes the in-flight entry before a retry") {
-      val config = RemoteGraphQLConfig.default
-
       for {
         http       <- GatewayHttpClient.make
         calls      <- Ref.make(0)
@@ -674,7 +662,7 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
                           case _ => ZIO.succeed(Response.json(okResponse))
                         }
                       }
-        source     <- RemoteSubgraphExecutor.make("remote", remote, http, config, PhaseHooks.empty)
+        source     <- managedExecutor(remote, http)
         fibers     <- ZIO.foreach(1 to 20)(_ => source.execute(request, OperationType.Query).either.fork)
         _          <- started.await
         _          <- Live.live(ZIO.sleep(250.millis))
@@ -709,7 +697,7 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
                           }
                         }
         http         <- GatewayHttpClient.make
-        source       <- RemoteSubgraphExecutor.make("remote", remote, http, config, PhaseHooks.empty)
+        source       <- managedExecutor(remote, http, config)
         fibers       <- ZIO.foreach(1 to callers)(_ => source.execute(request, OperationType.Query).either.fork)
         _            <- firstStarted.await
         _            <- Live.live(ZIO.sleep(100.millis))
@@ -724,12 +712,10 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       )
     },
     test("keeps shared work alive when one waiter is interrupted") {
-      val config = RemoteGraphQLConfig.default
-
       for {
         http        <- GatewayHttpClient.make
         remote      <- blockedEndpoint(expectedCalls = 1)
-        source      <- RemoteSubgraphExecutor.make("remote", remote.uri, http, config, PhaseHooks.empty)
+        source      <- managedExecutor(remote.uri, http)
         owner       <- source.execute(request, OperationType.Query).fork
         _           <- remote.started.await
         waiter      <- source.execute(request, OperationType.Query).fork
@@ -745,12 +731,10 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       )
     },
     test("hands the remote call to a waiter when its owner leaves") {
-      val config = RemoteGraphQLConfig.default
-
       for {
         http         <- GatewayHttpClient.make
         remote       <- blockedEndpoint(expectedCalls = 1)
-        source       <- RemoteSubgraphExecutor.make("remote", remote.uri, http, config, PhaseHooks.empty)
+        source       <- managedExecutor(remote.uri, http)
         owner        <- Live.live(source.execute(request, OperationType.Query).timeout(100.millis)).fork
         _            <- remote.started.await
         waiter       <- Live.live(source.execute(request, OperationType.Query).timeout(2.seconds)).fork
@@ -765,12 +749,10 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       )
     },
     test("starts a new remote call once every caller of the previous one left") {
-      val config = RemoteGraphQLConfig.default
-
       for {
         http   <- GatewayHttpClient.make
         remote <- blockedEndpoint(expectedCalls = 1)
-        source <- RemoteSubgraphExecutor.make("remote", remote.uri, http, config, PhaseHooks.empty)
+        source <- managedExecutor(remote.uri, http)
         owner  <- source.execute(request, OperationType.Query).fork
         _      <- remote.started.await
         waiter <- source.execute(request, OperationType.Query).fork
@@ -787,13 +769,11 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
       )
     },
     test("does not deduplicate mutations or calls with distinct request identities") {
-      val config = RemoteGraphQLConfig.default
-
       for {
         http             <- GatewayHttpClient.make
         mutations        <- blockedEndpoint(expectedCalls = 2)
         mutationSource   <-
-          RemoteSubgraphExecutor.make("remote", mutations.uri, http, config, PhaseHooks.empty)
+          managedExecutor(mutations.uri, http)
         mutationFibers   <- ZIO.foreach(1 to 2)(_ => mutationSource.execute(request, OperationType.Mutation).fork)
         mutationsReady   <- Live.live(mutations.started.await.timeout(2.seconds))
         _                <- mutations.release.succeed(())
@@ -801,18 +781,12 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         mutationTotal    <- mutations.calls.get
         headerRuns       <- Ref.make(0)
         headers          <- blockedEndpoint(expectedCalls = 2)
-        headerConfig      = config.withExecutionHeadersZIO(
+        headerConfig      = RemoteGraphQLConfig.default.withExecutionHeadersZIO(
                               headerRuns
                                 .updateAndGet(_ + 1)
                                 .map(value => List(Header.Custom("X-Request-Identity", value.toString)))
                             )
-        headerSource     <- RemoteSubgraphExecutor.make(
-                              "remote",
-                              headers.uri,
-                              http,
-                              headerConfig,
-                              PhaseHooks.empty
-                            )
+        headerSource     <- managedExecutor(headers.uri, http, headerConfig)
         headerFibers     <- ZIO.foreach(1 to 2)(_ => headerSource.execute(request, OperationType.Query).fork)
         headersReady     <- Live.live(headers.started.await.timeout(2.seconds))
         _                <- headers.release.succeed(())
@@ -820,12 +794,10 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         headerTotal      <- headers.calls.get
         evaluatedHeaders <- headerRuns.get
         incoming         <- blockedEndpoint(expectedCalls = 2)
-        incomingSource   <- RemoteSubgraphExecutor.make(
-                              "remote",
+        incomingSource   <- managedExecutor(
                               incoming.uri,
                               http,
-                              config.withExecution(_.forwardIncomingHeaders("X-Tenant")),
-                              PhaseHooks.empty
+                              RemoteGraphQLConfig.default.withExecution(_.forwardIncomingHeaders("X-Tenant"))
                             )
         incomingFibers   <- ZIO.foreach(List("one", "two"))(tenant =>
                               IncomingRequestHeaders
@@ -839,7 +811,7 @@ object GraphQLHttpSpec extends ZIOSpecDefault {
         _                <- ZIO.foreach(incomingFibers)(_.join)
         incomingTotal    <- incoming.calls.get
         bodies           <- blockedEndpoint(expectedCalls = 3)
-        bodySource       <- RemoteSubgraphExecutor.make("remote", bodies.uri, http, config, PhaseHooks.empty)
+        bodySource       <- managedExecutor(bodies.uri, http)
         bodyRequests      = List(
                               request.copy(variables = Some(Map("input" -> StringValue("one")))),
                               request.copy(variables = Some(Map("input" -> StringValue("two")))),

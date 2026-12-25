@@ -5,485 +5,119 @@ import caliban.tools.Header
 import zio.test.*
 
 object OptionsParserSpec extends ZIOSpecDefault {
+  private val base =
+    Options(
+      "schema",
+      "output",
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None
+    )
+
+  private def assertArgs(input: List[String], expected: Option[Options]) =
+    OptionsParser.fromArgs(input).map(result => assertTrue(result == expected))
+
   override def spec =
     suite("OptionsParserSpec")(
       test("full arguments") {
         val input = List("schema", "output", "--scalafmtPath", "fmtPath", "--headers", "header1:value1,header2:value2")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result == Some(
-              Options(
-                "schema",
-                "output",
-                Some("fmtPath"),
-                Some(List(Header("header1", "value1"), Header("header2", "value2"))),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None
-              )
+        assertArgs(
+          input,
+          Some(
+            base.copy(
+              fmtPath = Some("fmtPath"),
+              headers = Some(List(Header("header1", "value1"), Header("header2", "value2")))
             )
           )
-        }
+        )
       },
       test("full arguments (--headers option first)") {
         val input = List("schema", "output", "--headers", "header1:value1,header2:value2", "--scalafmtPath", "fmtPath")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result == Some(
-              Options(
-                "schema",
-                "output",
-                Some("fmtPath"),
-                Some(List(Header("header1", "value1"), Header("header2", "value2"))),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None
-              )
+        assertArgs(
+          input,
+          Some(
+            base.copy(
+              fmtPath = Some("fmtPath"),
+              headers = Some(List(Header("header1", "value1"), Header("header2", "value2")))
             )
           )
-        }
+        )
       },
       test("minimum arguments") {
         val input = List("schema", "output")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base))
       },
       test("not enough arguments") {
         val input = List("schema")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(result == None)
-        }
+        assertArgs(input, None)
       },
       test("--scalafmtPath value missing") {
         val input = List("schema", "output", "--scalafmtPath", "--headers", "header1:value1,header2:value2")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(result == None)
-        }
+        assertArgs(input, None)
       },
       test("empty list") {
         val input = Nil
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(result == None)
-        }
+        assertArgs(input, None)
       },
       test("provide package name") {
         val input = List("schema", "output", "--packageName", "com.github.ghostdogpr")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  Some("com.github.ghostdogpr"),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(packageName = Some("com.github.ghostdogpr"))))
       },
       test("provide client name") {
         val input = List("schema", "output", "--clientName", "GraphqlClient.scala")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  Some("GraphqlClient.scala"),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(clientName = Some("GraphqlClient.scala"))))
       },
       test("provide effect") {
         val input = List("schema", "output", "--effect", "cats.effect.IO")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some("cats.effect.IO"),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(effect = Some("cats.effect.IO"))))
       },
       test("provide genView") {
         val input = List("schema", "output", "--genView", "true")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(true),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(genView = Some(true))))
       },
       test("provide extensibleEnums") {
         val input = List("schema", "output", "--extensibleEnums", "true")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(true),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(extensibleEnums = Some(true))))
       },
       test("provide scalarMappings") {
         val input = List("schema", "output", "--scalarMappings", "Long:scala.Long")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(Map("Long" -> "scala.Long")),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(scalarMappings = Some(Map("Long" -> "scala.Long")))))
       },
       test("provide imports") {
         val input = List("schema", "output", "--imports", "a.b.Clazz,b.c._")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(List("a.b.Clazz", "b.c._")),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(imports = Some(List("a.b.Clazz", "b.c._")))))
       },
       test("provide abstractEffectType") {
         val input = List("schema", "output", "--effect", "F", "--abstractEffectType", "true")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some("F"),
-                  None,
-                  None,
-                  Some(true),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(effect = Some("F"), abstractEffectType = Some(true))))
       },
       test("provide preserveInputNames") {
         val input = List("schema", "output", "--preserveInputNames", "true")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(true),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(preserveInputNames = Some(true))))
       },
       test("header with a colon in the value") {
         val input = List("schema", "output", "--scalafmtPath", "fmtPath", "--headers", "aaa:bbb:ccc")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  Some("fmtPath"),
-                  Some(List(Header("aaa", "bbb:ccc"))),
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(fmtPath = Some("fmtPath"), headers = Some(List(Header("aaa", "bbb:ccc"))))))
       },
       test("provide excludeDeprecated") {
         val input = List("schema", "output", "--excludeDeprecated", "true")
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(true),
-                  None,
-                  None
-                )
-              )
-          )
-        }
+        assertArgs(input, Some(base.copy(excludeDeprecated = Some(true))))
       },
       test("provide supportDeprecatedArgs, supportIsRepeatable & supportDeprecatedDirectives") {
         val input = List(
@@ -496,36 +130,16 @@ object OptionsParserSpec extends ZIOSpecDefault {
           "--supportDeprecatedDirectives",
           "true"
         )
-        OptionsParser.fromArgs(input).map { result =>
-          assertTrue(
-            result ==
-              Some(
-                Options(
-                  "schema",
-                  "output",
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  None,
-                  Some(false),
-                  None,
-                  None,
-                  None,
-                  Some(false),
-                  Some(true)
-                )
-              )
+        assertArgs(
+          input,
+          Some(
+            base.copy(
+              supportIsRepeatable = Some(false),
+              supportDeprecatedArgs = Some(false),
+              supportDeprecatedDirectives = Some(true)
+            )
           )
-        }
+        )
       }
     )
 }

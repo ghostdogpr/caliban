@@ -77,9 +77,24 @@ object EntityExecutionSpec extends ZIOSpecDefault {
        |type Product @key(fields: "id") { id: Long! name: String! }
        |""".stripMargin
 
+  private val inventorySchema =
+    s"""
+       |${federationSchemaPreamble("@key", "@external", "@requires")}
+       |type Product @key(fields: "id") {
+       |  id: ID! @external
+       |  price: Int! @external
+       |  shippingEstimate: Int! @requires(fields: "price")
+       |}
+       |""".stripMargin
+
   private trait Pricing {
     def currency: UIO[String]
     def price(id: String): UIO[Int]
+  }
+
+  private val pricing = new Pricing {
+    def currency: UIO[String]       = ZIO.succeed("USD")
+    def price(id: String): UIO[Int] = ZIO.succeed(if (id == "p1") 125 else 0)
   }
 
   private object PricingApi extends GenericSchema[Pricing] {
@@ -276,11 +291,6 @@ object EntityExecutionSpec extends ZIOSpecDefault {
       test("executes remote Products, local Pricing, and remote Reviews in one operation") {
         val productsResponse =
           """{"data":{"product":{"name":"Table","_caliban_gateway_key":"p1","_caliban_gateway_typename":"Product","_caliban_gateway_key_2":"p1","_caliban_gateway_typename_2":"Product"}}}"""
-        val pricing          = new Pricing {
-          def currency: UIO[String]       = ZIO.succeed("USD")
-          def price(id: String): UIO[Int] = ZIO.succeed(if (id == "p1") 125 else 0)
-        }
-
         for {
           products <- stub(productsResponse)
           reviews  <- stub(solidReviewsResponse)
@@ -361,11 +371,6 @@ object EntityExecutionSpec extends ZIOSpecDefault {
                 ZIO.succeed(GraphQLResponse(NullValue, List(CalibanError.ValidationError("entities rejected", ""))))
               else f(request)
         }
-        val pricing        = new Pricing {
-          def currency: UIO[String]       = ZIO.succeed("USD")
-          def price(id: String): UIO[Int] = ZIO.succeed(0)
-        }
-
         for {
           products <- stub(tableProductResponse)
           runtime  <- Gateway
@@ -393,12 +398,7 @@ object EntityExecutionSpec extends ZIOSpecDefault {
                         s"""{"data":{"_entities":[{"reviews":[]}]},$error}""",
                         s"""{"data":{"_entities":[{"reviews":[]},null]},$error}"""
                       )
-          runtime  <- Gateway
-                        .compose(
-                          Subgraph.federation("products", products.endpoint, listProductsFederationSchema),
-                          Subgraph.federation("reviews", reviews.endpoint, reviewsFederationSchema)
-                        )
-                        .interpreter
+          runtime  <- productsAndReviews(products, reviews, listProductsFederationSchema).interpreter
           omitted  <- runtime.execute("{ products { reviews { body } } }")
           nulled   <- runtime.execute("{ products { reviews { body } } }")
         } yield assertTrue(omitted.errors == nulled.errors, omitted.data == nulled.data)
@@ -441,11 +441,6 @@ object EntityExecutionSpec extends ZIOSpecDefault {
         )
       },
       test("preserves local entity failures while retaining independent remote data") {
-        val pricing = new Pricing {
-          def currency: UIO[String]       = ZIO.succeed("USD")
-          def price(id: String): UIO[Int] = ZIO.succeed(0)
-        }
-
         for {
           products <- stub(statusProductResponse)
           runtime  <- Gateway
@@ -463,9 +458,7 @@ object EntityExecutionSpec extends ZIOSpecDefault {
           field(response.data, "product").contains(NullValue),
           errors.map(_.msg) == List("local pricing unavailable"),
           errors.map(_.path) == List(List(PathValue.Key("product"))),
-          errors.map(_.extensions) == List(Some(pricingDownExtensions)),
-          errors.forall(_.msg != "Remote GraphQL request failed."),
-          errors.forall(!_.msg.startsWith("Entity lookup response"))
+          errors.map(_.extensions) == List(Some(pricingDownExtensions))
         )
       },
       test("executes an entity join, keeps private aliases apart and hides transport types from introspection") {
@@ -1156,28 +1149,16 @@ object EntityExecutionSpec extends ZIOSpecDefault {
         )
       },
       test("a dependent fetch does not repeat the missing-key error at a location its dependency blocked") {
-        val productsSchema  =
+        val productsSchema =
           s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key"])
-             |$authoredFederationDirectives
+             |${federationSchemaPreamble("@key")}
              |type Query { products: [Product!]! }
              |type Product @key(fields: "id") { id: ID! }
              |""".stripMargin
-        val pricingSchema   =
+        val pricingSchema  =
           s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key"])
-             |$authoredFederationDirectives
+             |${federationSchemaPreamble("@key")}
              |type Product @key(fields: "id") { id: ID! price: Int! }
-             |""".stripMargin
-        val inventorySchema =
-          s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key", "@external", "@requires"])
-             |$authoredFederationDirectives
-             |type Product @key(fields: "id") {
-             |  id: ID! @external
-             |  price: Int! @external
-             |  shippingEstimate: Int! @requires(fields: "price")
-             |}
              |""".stripMargin
 
         for {
@@ -1202,20 +1183,9 @@ object EntityExecutionSpec extends ZIOSpecDefault {
       test("correlates duplicate entity keys with distinct requirement values by position") {
         val productsSchema  =
           s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key"])
-             |$authoredFederationDirectives
+             |${federationSchemaPreamble("@key")}
              |type Query { products: [Product!]! }
              |type Product @key(fields: "id") { id: ID! price: Int! }
-             |""".stripMargin
-        val inventorySchema =
-          s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key", "@external", "@requires"])
-             |$authoredFederationDirectives
-             |type Product @key(fields: "id") {
-             |  id: ID! @external
-             |  price: Int! @external
-             |  shippingEstimate: Int! @requires(fields: "price")
-             |}
              |""".stripMargin
         val productResponse =
           """{"data":{"products":[{"_caliban_gateway_requirement_price":10,"_caliban_gateway_key":"p1","_caliban_gateway_typename":"Product"},{"_caliban_gateway_requirement_price":20,"_caliban_gateway_key":"p1","_caliban_gateway_typename":"Product"}]}}"""

@@ -497,32 +497,78 @@ object GatewaySpec extends ZIOSpecDefault {
             )
         )
       },
-      test("accepts a remote GraphQL errors-only response") {
-        for {
-          remote   <- stub(errorsResponse)
-          runtime  <- remoteGateway(remote.endpoint, productsSchema).interpreter
-          response <- runtime.execute("{ products(ids: [\"p1\"]) { id } }")
-        } yield assertTrue(
-          response.data == NullValue,
-          response.errors.map(_.msg) == List("Remote GraphQL request failed."),
-          executionErrors(response.errors).map(_.path) == List(
-            List(PathValue.Key("products"))
+      suite("masks unusable remote values at the nearest nullable path")(
+        List(
+          (
+            "errors-only response",
+            productsSchema,
+            errorsResponse,
+            "{ products(ids: [\"p1\"]) { id } }",
+            NullValue,
+            "products"
+          ),
+          (
+            "empty errors array without data",
+            productsSchema,
+            """{"errors":[]}""",
+            "{ products(ids: [\"p1\"]) { id } }",
+            NullValue,
+            "products"
+          ),
+          (
+            "malformed nullable built-in scalar",
+            "type Query { value: String }",
+            """{"data":{"value":{}}}""",
+            "{ value }",
+            ResponseObjectValue(List("value" -> NullValue)),
+            "value"
+          ),
+          (
+            "out-of-range Int",
+            "type Query { value: Int }",
+            """{"data":{"value":2147483648}}""",
+            "{ value }",
+            ResponseObjectValue(List("value" -> NullValue)),
+            "value"
+          ),
+          (
+            "malformed non-null built-in scalar",
+            "type Query { value: String! }",
+            """{"data":{"value":{}}}""",
+            "{ value }",
+            NullValue,
+            "value"
+          ),
+          (
+            "malformed nullable list",
+            "type Query { reviews: [String!] }",
+            """{"data":{"reviews":"invalid"}}""",
+            "{ reviews }",
+            ResponseObjectValue(List("reviews" -> NullValue)),
+            "reviews"
+          ),
+          (
+            "malformed nullable object",
+            "type Query { product: Product } type Product { name: String! }",
+            """{"data":{"product":"invalid"}}""",
+            "{ product { name } }",
+            ResponseObjectValue(List("product" -> NullValue)),
+            "product"
           )
-        )
-      },
-      test("rejects an empty remote errors array without data") {
-        for {
-          remote   <- stub("""{"errors":[]}""")
-          runtime  <- remoteGateway(remote.endpoint, productsSchema).interpreter
-          response <- runtime.execute("{ products(ids: [\"p1\"]) { id } }")
-        } yield assertTrue(
-          response.data == NullValue,
-          response.errors.map(_.msg) == List("Remote GraphQL request failed."),
-          executionErrors(response.errors).map(_.path) == List(
-            List(PathValue.Key("products"))
-          )
-        )
-      },
+        ).map { case (name, schema, body, query, data, path) =>
+          test(name) {
+            for {
+              remote   <- stub(body)
+              runtime  <- remoteGateway(remote.endpoint, schema).interpreter
+              response <- runtime.execute(query)
+            } yield assertTrue(
+              response.data == data,
+              response.errors.map(_.msg) == List("Remote GraphQL request failed."),
+              executionErrors(response.errors).map(_.path) == List(List(PathValue.Key(path)))
+            )
+          }
+        }: _*
+      ),
       test("replaces an invalid remote error path with a fallback at the nearest client path") {
         val singleSchema = "type Query { product: Product } type Product { name: String! }"
         val responseBody =
@@ -541,18 +587,6 @@ object GatewaySpec extends ZIOSpecDefault {
           errors.map(_.msg) == List("Remote GraphQL request failed."),
           errors.map(_.path) == List(List(PathValue.Key("product"))),
           errors.forall(_.locationInfo.isEmpty)
-        )
-      },
-      test("completes a malformed nullable built-in scalar to null") {
-        for {
-          remote   <- stub("""{"data":{"value":{}}}""")
-          runtime  <- remoteGateway(remote.endpoint, "type Query { value: String }").interpreter
-          response <- runtime.execute("{ value }")
-          errors    = executionErrors(response.errors)
-        } yield assertTrue(
-          field(response.data, "value").contains(NullValue),
-          errors.map(_.msg) == List("Remote GraphQL request failed."),
-          errors.map(_.path) == List(List(PathValue.Key("value")))
         )
       },
       test("reports absent response fields without confusing explicit nulls") {
@@ -577,59 +611,6 @@ object GatewaySpec extends ZIOSpecDefault {
             List(PathValue.Key("absent")),
             List(PathValue.Key("nested"), PathValue.Key("absent"))
           )
-        )
-      },
-      test("rejects out-of-range Int values returned by a source") {
-        for {
-          remote   <- stub("""{"data":{"value":2147483648}}""")
-          runtime  <- remoteGateway(remote.endpoint, "type Query { value: Int }").interpreter
-          response <- runtime.execute("{ value }")
-          errors    = executionErrors(response.errors)
-        } yield assertTrue(
-          field(response.data, "value").contains(NullValue),
-          errors.map(_.msg) == List("Remote GraphQL request failed."),
-          errors.map(_.path) == List(List(PathValue.Key("value")))
-        )
-      },
-      test("bubbles a malformed non-null built-in scalar") {
-        for {
-          remote   <- stub("""{"data":{"value":{}}}""")
-          runtime  <- remoteGateway(remote.endpoint, "type Query { value: String! }").interpreter
-          response <- runtime.execute("{ value }")
-          errors    = executionErrors(response.errors)
-        } yield assertTrue(
-          response.data == NullValue,
-          errors.map(_.msg) == List("Remote GraphQL request failed."),
-          errors.map(_.path) == List(List(PathValue.Key("value")))
-        )
-      },
-      test("completes a malformed nullable list to null") {
-        val listSchema   = "type Query { reviews: [String!] }"
-        val responseBody = """{"data":{"reviews":"invalid"}}"""
-
-        for {
-          remote   <- stub(responseBody)
-          runtime  <- remoteGateway(remote.endpoint, listSchema).interpreter
-          response <- runtime.execute("{ reviews }")
-          errors    = executionErrors(response.errors)
-        } yield assertTrue(
-          field(response.data, "reviews").contains(NullValue),
-          errors.map(_.msg) == List("Remote GraphQL request failed."),
-          errors.map(_.path) == List(List(PathValue.Key("reviews")))
-        )
-      },
-      test("completes a malformed nullable object to null") {
-        val objectSchema = "type Query { product: Product } type Product { name: String! }"
-
-        for {
-          remote   <- stub("""{"data":{"product":"invalid"}}""")
-          runtime  <- remoteGateway(remote.endpoint, objectSchema).interpreter
-          response <- runtime.execute("{ product { name } }")
-          errors    = executionErrors(response.errors)
-        } yield assertTrue(
-          field(response.data, "product").contains(NullValue),
-          errors.map(_.msg) == List("Remote GraphQL request failed."),
-          errors.map(_.path) == List(List(PathValue.Key("product")))
         )
       },
       test("attaches a single-source failure to every affected nullable root") {

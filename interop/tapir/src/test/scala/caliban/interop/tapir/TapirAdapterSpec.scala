@@ -78,6 +78,13 @@ object TapirAdapterSpec {
       )
     )
 
+    def runRawQuery(q: String) =
+      run(GraphQLRequest())
+        .header(Header("content-type", "application/graphql; charset=utf-8"))
+        .body(q)
+        // if we don't set content-length here it gets set to an incorrect value
+        .contentLength(q.length)
+
     val acceptApplicationJson = Header.accept("application/json")
     val acceptTextEventStream = Header.accept(MediaType.TextEventStream)
 
@@ -142,14 +149,9 @@ object TapirAdapterSpec {
           },
           test("lower-case content-type header") {
             val q = "{ characters { name }  }"
-            val r = run(GraphQLRequest())
-              .header(Header("content-type", "application/graphql; charset=utf-8"))
-              .body(q)
-              // if we don't set content-length here it gets incorrectly set to 70 rather than 24.
-              .contentLength(q.length)
 
             for {
-              res  <- ZIO.serviceWithZIO[Backend](r.send(_))
+              res  <- ZIO.serviceWithZIO[Backend](runRawQuery(q).send(_))
               body <- ZIO.fromEither(res.body).orElseFail(new Throwable(s"Failed to parse result: $res"))
             } yield assertTrue(
               body.is(_.left).data.toString ==
@@ -158,43 +160,28 @@ object TapirAdapterSpec {
           },
           test("don't defer pure values") {
             val q = """{ characters { ... on Character @defer(label: "character") { name nicknames } } }"""
-            val r = run(GraphQLRequest())
-              .header(Header("content-type", "application/graphql; charset=utf-8"))
-              .body(q)
-              // if we don't set content-length here it gets incorrectly set to 70 rather than 24.
-              .contentLength(q.length)
 
             for {
-              res  <- ZIO.serviceWithZIO[Backend](r.send(_))
+              res  <- ZIO.serviceWithZIO[Backend](runRawQuery(q).send(_))
               body <- ZIO.fromEither(res.body).orElseFail(new Throwable(s"Failed to parse result: $res"))
             } yield assertTrue(body.isLeft)
           },
           test("allow deferred effects") {
             val q =
               """{ characters { ... on Character @defer(label: "character") { name  ... @defer(label: "nicknames") { labels }  } } }"""
-            val r = run(GraphQLRequest())
-              .header(Header("content-type", "application/graphql; charset=utf-8"))
-              .body(q)
-              .contentLength(q.length)
 
             for {
-              res  <- ZIO.serviceWithZIO[Backend](r.send(_))
+              res  <- ZIO.serviceWithZIO[Backend](runRawQuery(q).send(_))
               body <-
                 ZIO.fromEither(res.body).mapError(e => new Throwable(s"Failed to parse result: $res, ${e.getMessage}"))
             } yield assertTrue(body.isRight, body.toOption.exists(_.size == 9))
           },
           test("test caching directives") {
-            val q =
-              """{ characters { name } }"""
-
-            val r = run(GraphQLRequest())
-              .header(Header("content-type", "application/graphql; charset=utf-8"))
-              .body(q)
-              .contentLength(q.length)
+            val q = """{ characters { name } }"""
 
             for {
               backend    <- ZIO.service[Backend]
-              res        <- backend.send(r)
+              res        <- backend.send(runRawQuery(q))
               cacheHeader = res.headers.collectFirst { case h if h.is("Cache-Control") => h }
             } yield assertTrue(cacheHeader.get == Header("cache-control", "max-age=10, public"))
           },
@@ -401,113 +388,73 @@ object TapirAdapterSpec {
           }
         )
       ),
-      runWS.map(runWS =>
+      runWS.map { runWS =>
+        import caliban.ws.Protocol.{ GraphQLWS, Legacy }
+
+        def runSubscription(protocol: String, start: String, count: Int)(
+          reply: PartialFunction[String, GraphQLWSInput]
+        ) =
+          for {
+            res        <- ZIO.serviceWithZIO[Backend](
+                            runWS(
+                              FakeServerRequest(
+                                Method.GET,
+                                Uri.unsafeParse("http://localhost:80/ws/graphql"),
+                                Header("Sec-WebSocket-Protocol", protocol) :: Nil
+                              ) -> protocol
+                            ).send(_)
+                          )
+            res        <- ZIO.fromEither(res.body).mapError(cause => new Throwable(s"Failed to parse result $cause"))
+            (_, pipe)   = res
+            inputQueue <- Queue.unbounded[GraphQLWSInput]
+            inputStream = ZStream.fromQueueWithShutdown(inputQueue)
+            _          <- inputQueue.offer(GraphQLWSInput(GraphQLWS.Ops.ConnectionInit, None, None))
+            _          <- inputQueue.offer(
+                            GraphQLWSInput(
+                              start,
+                              Some("id"),
+                              Some(ObjectValue(Map("query" -> StringValue("subscription { characterDeleted }"))))
+                            )
+                          )
+            sendDelete  = Live.live {
+                            ZIO
+                              .serviceWithZIO[Backend](
+                                run(
+                                  GraphQLRequest(Some("""mutation{ deleteCharacter(name: "Amos Burton") }"""))
+                                ).send(_)
+                              )
+                              .delay(3 seconds)
+                          }
+            messages   <- pipe(inputStream)
+                            .tap(out =>
+                              ZIO.whenCase(out.map(_.`type`)) {
+                                case Right(GraphQLWS.Ops.ConnectionAck)   => sendDelete
+                                case Right(tpe) if reply.isDefinedAt(tpe) => inputQueue.offer(reply(tpe))
+                              }
+                            )
+                            .take(count)
+                            .runCollect
+          } yield messages
+
         suite("test ws endpoint")(
           test("legacy ws") {
-            import caliban.ws.Protocol.Legacy.Ops
-            val io =
-              for {
-                res         <- ZIO.serviceWithZIO[Backend](
-                                 runWS(
-                                   FakeServerRequest(
-                                     Method.GET,
-                                     Uri.unsafeParse("http://localhost:80/ws/graphql"),
-                                     Header("Sec-WebSocket-Protocol", "graphql-ws") :: Nil
-                                   ) -> "graphql-ws"
-                                 ).send(_)
-                               )
-                res         <- ZIO.fromEither(res.body).mapError(cause => new Throwable(s"Failed to parse result $cause"))
-                (_, pipe)    = res
-                inputQueue  <- Queue.unbounded[GraphQLWSInput]
-                inputStream  = ZStream.fromQueueWithShutdown(inputQueue)
-                outputStream = pipe(inputStream)
-                _           <- inputQueue.offer(GraphQLWSInput(Ops.ConnectionInit, None, None))
-                _           <- inputQueue.offer(
-                                 GraphQLWSInput(
-                                   Ops.Start,
-                                   Some("id"),
-                                   Some(ObjectValue(Map("query" -> StringValue("subscription { characterDeleted }"))))
-                                 )
-                               )
-                sendDelete   = Live.live {
-                                 ZIO
-                                   .serviceWithZIO[Backend](
-                                     run(
-                                       GraphQLRequest(Some("""mutation{ deleteCharacter(name: "Amos Burton") }"""))
-                                     ).send(_)
-                                   )
-                                   .delay(3 seconds)
-                               }
-                stop         = inputQueue.offer(GraphQLWSInput(Ops.Stop, Some("id"), None))
-                messages    <- outputStream
-                                 .tap(out =>
-                                   ZIO.whenCase(out) {
-                                     case Right(out) if out.`type` == Ops.ConnectionAck => sendDelete
-                                     case Right(out) if out.`type` == Ops.Data          => stop
-                                   }
-                                 )
-                                 .take(3)
-                                 .runCollect
-              } yield messages
-
-            io.map(_.collect { case Right(value) => value }).map { messages =>
-              assertTrue(
-                messages.head.`type` == Ops.ConnectionAck,
-                messages(1).payload.get.toString == """{"data":{"characterDeleted":"Amos Burton"}}""",
-                messages(2).`type` == Ops.Complete
-              )
-            }
+            import Legacy.Ops
+            runSubscription(Legacy.name, Ops.Start, 3) { case Ops.Data => GraphQLWSInput(Ops.Stop, Some("id"), None) }
+              .map(_.collect { case Right(value) => value })
+              .map { messages =>
+                assertTrue(
+                  messages.head.`type` == Ops.ConnectionAck,
+                  messages(1).payload.get.toString == """{"data":{"characterDeleted":"Amos Burton"}}""",
+                  messages(2).`type` == Ops.Complete
+                )
+              }
           } @@ TestAspect.timeout(60.seconds),
           test("graphql-ws") {
-            import caliban.ws.Protocol.GraphQLWS.Ops
-            val io =
-              for {
-                res         <- ZIO.serviceWithZIO[Backend](
-                                 runWS(
-                                   FakeServerRequest(
-                                     Method.GET,
-                                     Uri.unsafeParse("http://localhost:80/ws/graphql"),
-                                     Header("Sec-WebSocket-Protocol", "graphql-transport-ws") :: Nil
-                                   ) -> "graphql-transport-ws"
-                                 ).send(_)
-                               )
-                res         <- ZIO.fromEither(res.body).orElseFail(new Throwable("Failed to parse result"))
-                (_, pipe)    = res
-                inputQueue  <- Queue.unbounded[GraphQLWSInput]
-                inputStream  = ZStream.fromQueueWithShutdown(inputQueue)
-                outputStream = pipe(inputStream)
-                _           <- inputQueue.offer(GraphQLWSInput(Ops.ConnectionInit, None, None))
-                _           <- inputQueue.offer(
-                                 GraphQLWSInput(
-                                   Ops.Subscribe,
-                                   Some("id"),
-                                   Some(ObjectValue(Map("query" -> StringValue("subscription { characterDeleted }"))))
-                                 )
-                               )
-                sendDelete   = Live.live {
-                                 ZIO
-                                   .serviceWithZIO[Backend](
-                                     run(
-                                       GraphQLRequest(Some("""mutation{ deleteCharacter(name: "Amos Burton") }"""))
-                                     ).send(_)
-                                   )
-                                   .delay(3 seconds)
-                               }
-                stop         = inputQueue.offer(GraphQLWSInput(Ops.Complete, Some("id"), None))
-                ping         = inputQueue.offer(GraphQLWSInput(Ops.Ping, Some("id"), None))
-                messages    <- outputStream
-                                 .tap(out =>
-                                   ZIO.whenCase(out) {
-                                     case Right(out) if out.`type` == Ops.ConnectionAck => sendDelete
-                                     case Right(out) if out.`type` == Ops.Next          => ping
-                                     case Right(out) if out.`type` == Ops.Pong          => stop
-                                   }
-                                 )
-                                 .take(4)
-                                 .runCollect
-              } yield messages
-
-            io.map { messages =>
+            import GraphQLWS.Ops
+            runSubscription(GraphQLWS.name, Ops.Subscribe, 4) {
+              case Ops.Next => GraphQLWSInput(Ops.Ping, Some("id"), None)
+              case Ops.Pong => GraphQLWSInput(Ops.Complete, Some("id"), None)
+            }.map { messages =>
               assertTrue(
                 messages.head.map(_.`type`) == Right(Ops.ConnectionAck),
                 messages(1).map(_.payload.get.toString) == Right("""{"data":{"characterDeleted":"Amos Burton"}}"""),
@@ -517,7 +464,7 @@ object TapirAdapterSpec {
             }
           } @@ TestAspect.timeout(60.seconds)
         )
-      )
+      }
     )
 
     ZIO.succeed(tests.flatten)

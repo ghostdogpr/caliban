@@ -3,12 +3,10 @@ package caliban.gateway
 import caliban.Value.IntValue.IntNumber
 import caliban.{ CalibanError, GraphQLRequest, InputValue }
 import caliban.gateway.GatewayTestSupport._
-import caliban.execution.{ ExecutionRequest, Field, RequestPreparation }
+import caliban.execution.{ Field, RequestPreparation }
 import caliban.gateway.internal.composition.ComposedGraph
 import caliban.gateway.internal.composition.DirectiveComposition.{ Coordinate, FieldCoordinate }
 import caliban.gateway.internal.planning.{ CandidateSearch, OperationCost, OperationPlan, OperationPlanner }
-import caliban.schema.RootType
-import caliban.tools.RemoteSchema
 import zio._
 import zio.test._
 
@@ -39,6 +37,10 @@ object OperationCostSpec extends ZIOSpecDefault {
       |enum link__Purpose { SECURITY EXECUTION }
       |""".stripMargin.format(costDefinition)
 
+  private def costPreamble(imports: String*): String =
+    s"""${federationSchemaPreambleAt("v2.9", imports: _*)}$costDefinition
+       |$listSizeDefinition""".stripMargin
+
   private def schema(costName: String = "cost", fieldWeight: Option[Int] = None): String = {
     val imported  = if (costName == "cost") "\"@cost\"" else s"""{ name: "@cost", as: "@$costName" }"""
     val fieldCost = fieldWeight.fold("")(weight => s" @$costName(weight: $weight)")
@@ -54,87 +56,98 @@ object OperationCostSpec extends ZIOSpecDefault {
   private val query    = "{ book { title address { zipCode } } }"
   private val response = """{"data":{"book":{"title":"Caliban","address":{"zipCode":1}}}}"""
 
-  private def rootType(schema: String): IO[CalibanError, RootType] =
-    parseSdl(schema).flatMap(document => ZIO.fromEither(RemoteSchema.normalize(document).map(_.rootType)))
+  private val names       = List("A", "B", "C", "D")
+  private val nameWeights = names.zipWithIndex.map { case (name, index) =>
+    FieldCoordinate(name, "value") -> BigInt(index + 1)
+  }.toMap[Coordinate, BigInt]
 
-  private def prepare(
-    schema: String,
-    root: RootType,
-    query: String
-  ): IO[CalibanError, (ExecutionRequest, OperationPlan)] =
+  private final case class Estimate(
+    fieldCount: Int,
+    plan: OperationPlan,
+    cost: Either[String, Long],
+    lookups: Int
+  )
+
+  private def count(fields: List[Field]): Int = fields.map(field => 1 + count(field.fields)).sum
+
+  private def estimate(
+    schemas: List[(String, String)],
+    query: String,
+    weights: Map[Coordinate, BigInt],
+    federation: Boolean = false
+  ): IO[CalibanError, Estimate] =
     for {
+      documents <- ZIO.foreach(schemas) { case (name, schema) => parseSdl(schema).map(name -> _) }
+      graph     <- ZIO
+                     .fromEither(composeDocuments(documents, federation))
+                     .orDieWith(errors => new AssertionError(errors.mkString))
       operation <- RequestPreparation.parse(query)
-      request   <-
-        RequestPreparation.prepareParsed(GraphQLRequest(query = Some(query)), operation, Map.empty, root)
-      graph     <- parseSdl(schema).flatMap(document =>
-                     ZIO
-                       .fromEither(composeDocuments(List("nodes" -> document), federation = false))
-                       .orDieWith(errors => new AssertionError(errors.mkString))
-                   )
+      request   <- RequestPreparation
+                     .prepareParsed(GraphQLRequest(query = Some(query)), operation, Map.empty, graph.rootType)
       limits     = CandidateSearch.Limits(Int.MaxValue, Int.MaxValue, Int.MaxValue, Duration.Infinity)
       plan      <- ZIO
                      .fromEither(new OperationPlanner(graph, limits).plan(operation, request, Set.empty))
                      .orDieWith(failure => new AssertionError(failure.toString))
-    } yield request -> plan
+      counting   = new CountingCosts(weights)
+      metadata   = ComposedGraph.CostMetadata(weights = counting)
+      cost       = new OperationCost(graph.rootType.types, graph.possibleTypesByName, metadata).estimate(plan)
+    } yield Estimate(count(request.field.fields), plan, cost, counting.lookups)
+
+  private def assertCost(schema: String, query: String, expected: Long, response: Option[String] = None) =
+    for {
+      remote    <- stub(response.getOrElse("{}"))
+      subgraph   = Subgraph.federation("service", remote.endpoint, schema)
+      rejecting <- costLimitedGateway(1)(subgraph).interpreter
+      rejected  <- rejecting.execute(query)
+      unsent    <- remote.requests.get
+      accepting <- costLimitedGateway(expected)(subgraph).interpreter
+      accepted  <- accepting.execute(query)
+      sent      <- remote.requests.get
+    } yield assertTrue(
+      rejected.errors.map(_.msg) == List(s"Operation cost $expected exceeds the configured maximum of 1."),
+      rejected.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
+      unsent.isEmpty,
+      response.isEmpty || accepted.errors.isEmpty,
+      sent.size == 1
+    )
 
   private def costLimitedGateway(maxCost: Long)(first: Subgraph[Any], rest: Subgraph[Any]*): Gateway[Any] =
     Gateway.compose(first, rest: _*).withConfig(_.withMaxOperationCost(maxCost))
 
   def spec = suite("OperationCostSpec")(
     test("does not multiply shared child cost work across nested runtime branches") {
-      val names                           = List("A", "B", "C", "D")
-      val schema                          = "type Query { node: Node } interface Node { child: Node value: String } " +
+      val schema                        = "type Query { node: Node } interface Node { child: Node value: String } " +
         names.map(name => s"type $name implements Node { child: Node value: String }").mkString(" ")
-      def selection(depth: Int): String   =
+      def selection(depth: Int): String =
         if (depth == 0) "value"
         else s"child { ${selection(depth - 1)} } " + names.map(name => s"... on $name { value }").mkString(" ")
-      val query                           = s"{ node { ${selection(6)} } }"
-      def count(fields: List[Field]): Int = fields.map(field => 1 + count(field.fields)).sum
-      for {
-        root           <- rootType(schema)
-        prepared       <- prepare(schema, root, query)
-        (request, plan) = prepared
-        weights         = new CountingCosts(names.zipWithIndex.map { case (name, index) =>
-                            FieldCoordinate(name, "value") -> BigInt(index + 1)
-                          }.toMap)
-        metadata        = ComposedGraph.CostMetadata(weights = weights)
-        costs           = new OperationCost(root.types, Map("Node" -> names.toSet), metadata)
-        estimated       = costs.estimate(plan)
-      } yield assertTrue(
-        estimated == Right(35L),
-        weights.lookups > 0,
-        weights.lookups <= count(request.field.fields) * names.size * 2
+      val query                         = s"{ node { ${selection(6)} } }"
+      estimate(List("nodes" -> schema), query, nameWeights).map(result =>
+        assertTrue(
+          result.cost == Right(35L),
+          result.lookups > 0,
+          result.lookups <= result.fieldCount * names.size * 2
+        )
       )
     },
     test("does not multiply cost work across nested conditional selections") {
-      val names                           = List("A", "B", "C", "D")
-      val schema                          =
+      val schema                        =
         "type Query { node: Node } interface Node { child: Node value: String } " +
           "interface Entity { child: Node value: String } " +
           names.map(name => s"type $name implements Node & Entity { child: Node value: String }").mkString(" ")
-      def selection(depth: Int): String   =
+      def selection(depth: Int): String =
         if (depth == 0) "value" else s"... on Entity { child { ${selection(depth - 1)} } }"
-      val query                           = s"{ node { ${selection(8)} } }"
-      def count(fields: List[Field]): Int = fields.map(field => 1 + count(field.fields)).sum
-      for {
-        root           <- rootType(schema)
-        prepared       <- prepare(schema, root, query)
-        (request, plan) = prepared
-        weights         = new CountingCosts(names.zipWithIndex.map { case (name, index) =>
-                            FieldCoordinate(name, "value") -> BigInt(index + 1)
-                          }.toMap)
-        metadata        = ComposedGraph.CostMetadata(weights = weights)
-        costs           = new OperationCost(root.types, Map("Node" -> names.toSet, "Entity" -> names.toSet), metadata)
-        estimated       = costs.estimate(plan)
-      } yield assertTrue(
-        estimated.isRight,
-        weights.lookups > 0,
-        weights.lookups <= count(request.field.fields) * names.size * 2
+      val query                         = s"{ node { ${selection(8)} } }"
+      estimate(List("nodes" -> schema), query, nameWeights).map(result =>
+        assertTrue(
+          result.cost.isRight,
+          result.lookups > 0,
+          result.lookups <= result.fieldCount * names.size * 2
+        )
       )
     },
     test("does not multiply entity fetch cost work across nested path conditions") {
-      val names                           = List("A", "B", "C", "D")
-      val nodes                           =
+      val nodes                         =
         s"""
            |${federationSchemaPreamble("@key")}
            |type Query { node: Node }
@@ -142,39 +155,25 @@ object OperationCostSpec extends ZIOSpecDefault {
            |${names.map(name => s"type $name implements Node { child: Node product: Product }").mkString("\n")}
            |type Product @key(fields: "id") { id: ID! }
            |""".stripMargin
-      val products                        =
+      val products                      =
         s"""
            |${federationSchemaPreamble("@key")}
            |type Product @key(fields: "id") { id: ID! name: String }
            |""".stripMargin
-      def selection(depth: Int): String   =
+      def selection(depth: Int): String =
         if (depth == 0) "product { name }" else s"... on Node { child { ${selection(depth - 1)} } }"
-      val query                           = s"{ node { ${selection(8)} } }"
-      def count(fields: List[Field]): Int = fields.map(field => 1 + count(field.fields)).sum
-      for {
-        documents <- ZIO.foreach(List("nodes" -> nodes, "products" -> products)) { case (name, schema) =>
-                       parseSdl(schema).map(name -> _)
-                     }
-        graph     <- ZIO.fromEither(composeDocuments(documents)).orDieWith(errors => new AssertionError(errors.mkString))
-        operation <- RequestPreparation.parse(query)
-        request   <- RequestPreparation
-                       .prepareParsed(GraphQLRequest(query = Some(query)), operation, Map.empty, graph.rootType)
-        limits     = CandidateSearch.Limits(Int.MaxValue, Int.MaxValue, Int.MaxValue, Duration.Infinity)
-        plan      <- ZIO
-                       .fromEither(new OperationPlanner(graph, limits).plan(operation, request, Set.empty))
-                       .orDieWith(failure => new AssertionError(failure.toString))
-        weights    = new CountingCosts(Map(FieldCoordinate("Product", "name") -> BigInt(1)))
-        costs      =
-          new OperationCost(
-            graph.rootType.types,
-            graph.possibleTypesByName,
-            ComposedGraph.CostMetadata(weights = weights)
-          )
-        estimated  = costs.estimate(plan)
-      } yield assertTrue(
-        plan.payload.allEntities.exists(_.pathConditions.size == 8),
-        estimated.isRight,
-        weights.lookups <= count(request.field.fields) * names.size * 2
+      val query                         = s"{ node { ${selection(8)} } }"
+      estimate(
+        List("nodes"                           -> nodes, "products" -> products),
+        query,
+        Map(FieldCoordinate("Product", "name") -> BigInt(1)),
+        federation = true
+      ).map(result =>
+        assertTrue(
+          result.plan.payload.allEntities.exists(_.pathConditions.size == 8),
+          result.cost.isRight,
+          result.lookups <= result.fieldCount * names.size * 2
+        )
       )
     },
     test("retains runtime conditions and aliases when overlapping fields have different children") {
@@ -189,25 +188,20 @@ object OperationCostSpec extends ZIOSpecDefault {
         "{ node { child { cheap } ... on A { child { expensive } } ... on B { child { cheap } } } }" -> 103L,
         "{ node { a: child { cheap } b: child { cheap } ... on A { a: child { expensive } } } }"     -> 105L
       )
-      for {
-        root    <- rootType(schema)
-        metadata =
-          ComposedGraph.CostMetadata(weights =
-            Map(FieldCoordinate("Child", "cheap") -> BigInt(1), FieldCoordinate("Child", "expensive") -> BigInt(100))
-          )
-        costs    = new OperationCost(root.types, Map("Node" -> Set("A", "B")), metadata)
-        results <- ZIO.foreach(queries) { case (query, expected) =>
-                     prepare(schema, root, query).map { case (_, plan) =>
-                       assertTrue(costs.estimate(plan) == Right(expected))
-                     }
-                   }
-      } yield results.reduce(_ && _)
+      val weights = Map[Coordinate, BigInt](
+        FieldCoordinate("Child", "cheap")     -> BigInt(1),
+        FieldCoordinate("Child", "expensive") -> BigInt(100)
+      )
+      ZIO
+        .foreach(queries) { case (query, expected) =>
+          estimate(List("nodes" -> schema), query, weights).map(result => assertTrue(result.cost == Right(expected)))
+        }
+        .map(_.reduce(_ && _))
     },
     test("charges omitted input-field defaults in literals and variables") {
       val inputSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |input Filter { expensive: String = "x" @cost(weight: 100) }
            |type Query { search(filter: Filter): String }
            |""".stripMargin
@@ -270,8 +264,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("charges nested defaults in lists without applying defaults to explicit null objects") {
       val inputSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |input Filter { expensive: String = "x" @cost(weight: 100) }
            |input Options { filters: [Filter!] = [{}] }
            |type Query { search(options: Options): String }
@@ -308,114 +301,57 @@ object OperationCostSpec extends ZIOSpecDefault {
       )
     },
     test("adds field cost to return-type cost") {
-      for {
-        remote  <- stub(response)
-        runtime <- costLimitedGateway(7)(
-                     Subgraph.federation("books", remote.endpoint, schema(fieldWeight = Some(2)))
-                   ).interpreter
-        result  <- runtime.execute(query)
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(schema(fieldWeight = Some(2)), query, 8)
     },
     test("uses the maximum concrete field cost for an interface selection") {
       val interfaceSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |interface Node { id: ID! }
            |type Product implements Node { id: ID! @cost(weight: 5) }
            |type User implements Node { id: ID! @cost(weight: 2) }
            |type Query { node: Node }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"node":{"id":"p1"}}}""")
-        runtime <- costLimitedGateway(5)(Subgraph.federation("nodes", remote.endpoint, interfaceSchema)).interpreter
-        result  <- runtime.execute("{ node { id } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.map(_.msg) == List("Operation cost 6 exceeds the configured maximum of 5."),
-        sent.isEmpty
-      )
+      assertCost(interfaceSchema, "{ node { id } }", 6)
     },
     test("uses concrete argument costs for an interface selection") {
       val interfaceSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |input Filter { term: String }
            |interface Node { search(filter: Filter): String }
            |type Product implements Node { search(filter: Filter @cost(weight: 5)): String }
            |type User implements Node { search(filter: Filter @cost(weight: 2)): String }
            |type Query { node: Node }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"node":{"search":"result"}}}""")
-        runtime <- costLimitedGateway(5)(Subgraph.federation("nodes", remote.endpoint, interfaceSchema)).interpreter
-        result  <- runtime.execute("{ node { search(filter: { term: \"caliban\" }) } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.map(_.msg) == List("Operation cost 6 exceeds the configured maximum of 5."),
-        sent.isEmpty
-      )
+      assertCost(interfaceSchema, "{ node { search(filter: { term: \"caliban\" }) } }", 6)
     },
     test("supports an imported alias") {
-      for {
-        remote  <- stub(response)
-        runtime <- costLimitedGateway(5)(Subgraph.federation("books", remote.endpoint, schema("expensive"))).interpreter
-        result  <- runtime.execute(query)
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(schema("expensive"), query, 6)
     },
     test("adds argument and selected input-field costs") {
       val inputSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |input Filter { term: String @cost(weight: 4) ignored: String @cost(weight: 100) }
            |type Query { search(filter: [Filter!]! @cost(weight: 3)): String @cost(weight: 2) }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"search":"result"}}""")
-        runtime <- costLimitedGateway(8)(Subgraph.federation("search", remote.endpoint, inputSchema)).interpreter
-        result  <- runtime.execute("{ search(filter: { term: \"caliban\" }) }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(inputSchema, "{ search(filter: { term: \"caliban\" }) }", 9)
     },
     test("multiplies a list selection by an assumed size") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query { books: [Book!]! @listSize(assumedSize: 3) }
            |type Book { author: Author }
            |type Author { name: String }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"books":[]}}""")
-        runtime <- costLimitedGateway(5)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        result  <- runtime.execute("{ books { author { name } } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(listSchema, "{ books { author { name } } }", 6)
     },
     test("counts field and argument costs once for a list") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost", "@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@cost", "@listSize")}
            |type Query {
            |  items(limit: Int @cost(weight: 2)): [Item!]!
            |    @cost(weight: 5)
@@ -423,25 +359,12 @@ object OperationCostSpec extends ZIOSpecDefault {
            |}
            |type Item { name: String }
            |""".stripMargin
-      for {
-        remote          <- stub("""{"data":{"items":[]}}""")
-        rejectedRuntime <- costLimitedGateway(9)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        rejected        <- rejectedRuntime.execute("{ items(limit: 3) { name } }")
-        acceptedRuntime <- costLimitedGateway(10)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        accepted        <- acceptedRuntime.execute("{ items(limit: 3) { name } }")
-        sent            <- remote.requests.get
-      } yield assertTrue(
-        rejected.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        accepted.errors.isEmpty,
-        sent.size == 1
-      )
+      assertCost(listSchema, "{ items(limit: 3) { name } }", 10, Some("""{"data":{"items":[]}}"""))
     },
     test("uses schema defaults for slicing and cost arguments") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost", "@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@cost", "@listSize")}
            |type Query {
            |  books(first: Int = 4): [Book!]! @listSize(slicingArguments: ["first"])
            |  search(filter: String = "all" @cost(weight: 5)): String
@@ -449,23 +372,14 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type Book { title: String }
            |""".stripMargin
       for {
-        remote   <- stub("{}")
-        runtime  <- costLimitedGateway(3)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        list     <- runtime.execute("{ books { title } }")
-        argument <- runtime.execute("{ search }")
-        sent     <- remote.requests.get
-      } yield assertTrue(
-        list.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        argument.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+        list     <- assertCost(listSchema, "{ books { title } }", 4)
+        argument <- assertCost(listSchema, "{ search }", 5)
+      } yield list && argument
     },
     test("uses the largest supplied slicing argument and clamps negative values") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  books(first: Int, last: Int): [Book!]!
            |    @listSize(slicingArguments: ["first", "last"], requireOneSlicingArgument: false)
@@ -487,9 +401,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("resolves nested and list-valued slicing arguments") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |input Pagination { first: Int }
            |input Search { pagination: Pagination }
            |type Query {
@@ -526,9 +438,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("requires exactly one slicing argument when configured") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  books(first: Int, last: Int): [Book!]! @listSize(slicingArguments: ["first", "last"])
            |}
@@ -551,9 +461,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("applies a list size only to configured sized fields") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  books(first: Int): Cursor! @listSize(slicingArguments: ["first"], sizedFields: ["results { page }"])
            |}
@@ -561,22 +469,12 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type Results { page: [Book!]! }
            |type Book { title: String }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"books":{"results":{"page":[]},"recent":[]}}}""")
-        runtime <- costLimitedGateway(5)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        result  <- runtime.execute("{ books(first: 3) { results { page { title } } recent { title } } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(listSchema, "{ books(first: 3) { results { page { title } } recent { title } } }", 6)
     },
     test("keeps nested sized paths when the same field is also sized directly") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  container: Container @listSize(assumedSize: 2, sizedFields: ["items", "items { parts }"])
            |}
@@ -584,65 +482,33 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type Item { parts: [Part!]! }
            |type Part { value: String }
            |""".stripMargin
-      for {
-        remote  <- stub("{}")
-        runtime <- costLimitedGateway(5)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        result  <- runtime.execute("{ container { items { parts { value } } } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(listSchema, "{ container { items { parts { value } } } }", 7)
     },
     test("saturates list sizes beyond the Long range instead of wrapping them") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query { books: [Book!]! @listSize(assumedSize: 18446744073709551616) }
            |type Book { title: String }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"books":[]}}""")
-        runtime <- costLimitedGateway(1000)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        result  <- runtime.execute("{ books { title } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(listSchema, "{ books { title } }", Long.MaxValue)
     },
     test("combines interface and implementation list sizes like a sized-field path does") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query { node: Node }
            |interface Node { items: [Item!]! @listSize(assumedSize: 10) }
            |type A implements Node { items: [Item!]! @listSize(assumedSize: 3, sizedFields: ["parts"]) }
            |type Item { parts: [Part!]! }
            |type Part { value: String }
            |""".stripMargin
-      val query      = "{ node { items { parts { value } } } }"
-      for {
-        remote   <- stub("""{"data":{"node":null}}""")
-        rejected <- costLimitedGateway(40)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        accepted <- costLimitedGateway(41)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        tooHigh  <- rejected.execute(query)
-        allowed  <- accepted.execute(query)
-      } yield assertTrue(
-        tooHigh.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        allowed.errors.isEmpty
-      )
+      assertCost(listSchema, "{ node { items { parts { value } } } }", 41, Some("""{"data":{"node":null}}"""))
     },
     test("uses concrete argument costs on intermediate sized fields") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost", "@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@cost", "@listSize")}
            |type Query {
            |  container: Container @listSize(assumedSize: 2, sizedFields: ["holder { page }"])
            |}
@@ -654,22 +520,12 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type ConcreteHolder implements Holder { page: [Book!]! }
            |type Book { title: String }
            |""".stripMargin
-      for {
-        remote  <- stub("{}")
-        runtime <- costLimitedGateway(8)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        result  <- runtime.execute("{ container { holder(filter: \"all\") { page { title } } } }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(listSchema, "{ container { holder(filter: \"all\") { page { title } } } }", 9)
     },
     test("prefers the nearest list size along a sized-field path") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  container: Cursor @listSize(assumedSize: 5, sizedFields: ["results { page }"])
            |}
@@ -679,25 +535,17 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type Results { page: [Book!]! }
            |type Book { title: String }
            |""".stripMargin
-      for {
-        remote          <- stub("""{"data":{"container":{"results":{"page":[]}}}}""")
-        rejectedRuntime <- costLimitedGateway(3)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        rejected        <- rejectedRuntime.execute("{ container { results { page { title } } } }")
-        acceptedRuntime <- costLimitedGateway(4)(Subgraph.federation("books", remote.endpoint, listSchema)).interpreter
-        accepted        <- acceptedRuntime.execute("{ container { results { page { title } } } }")
-        sent            <- remote.requests.get
-      } yield assertTrue(
-        rejected.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        accepted.errors.isEmpty,
-        sent.size == 1
+      assertCost(
+        listSchema,
+        "{ container { results { page { title } } } }",
+        4,
+        Some("""{"data":{"container":{"results":{"page":[]}}}}""")
       )
     },
     test("supports branching sized-field paths through list-valued fields") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  container: Container
            |    @listSize(assumedSize: 2, sizedFields: ["groups { items } featured { items }"])
@@ -706,26 +554,17 @@ object OperationCostSpec extends ZIOSpecDefault {
            |type Group { items: [Item!]! }
            |type Item { name: String }
            |""".stripMargin
-      val query      = "{ container { groups { items { name } } featured { items { name } } } }"
-      for {
-        remote          <- stub("""{"data":{"container":{"groups":[],"featured":{"items":[]}}}}""")
-        rejectedRuntime <- costLimitedGateway(12)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        rejected        <- rejectedRuntime.execute(query)
-        acceptedRuntime <- costLimitedGateway(13)(Subgraph.federation("items", remote.endpoint, listSchema)).interpreter
-        accepted        <- acceptedRuntime.execute(query)
-        sent            <- remote.requests.get
-      } yield assertTrue(
-        rejected.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        accepted.errors.isEmpty,
-        sent.size == 1
+      assertCost(
+        listSchema,
+        "{ container { groups { items { name } } featured { items { name } } } }",
+        13,
+        Some("""{"data":{"container":{"groups":[],"featured":{"items":[]}}}}""")
       )
     },
     test("takes the maximum of mutually exclusive sized-field branches") {
       val listSchema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@listSize"]) { query: Query }
-           |$directives
-           |$listSizeDefinition
+           |${costPreamble("@listSize")}
            |type Query {
            |  container: Cursor @listSize(assumedSize: 2, sizedFields: ["node { page }"])
            |}
@@ -754,15 +593,7 @@ object OperationCostSpec extends ZIOSpecDefault {
            |$directives
            |type RootQuery { expensive: String @cost(weight: 5) }
            |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"expensive":"value"}}""")
-        runtime <- costLimitedGateway(4)(Subgraph.federation("custom", remote.endpoint, customRoot)).interpreter
-        result  <- runtime.execute("{ expensive }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(customRoot, "{ expensive }", 5)
     },
     test("supports a standalone cost-spec alias and hides listSize from the API schema") {
       val aliased =
@@ -880,8 +711,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("accepts @cost on a directive definition argument, as Apollo composition does") {
       val schema =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost")}
            |directive @limited(max: Int @cost(weight: 3)) on FIELD_DEFINITION
            |type Query { items: [String] @limited(max: 1) }
            |""".stripMargin
@@ -892,27 +722,13 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("counts injected key selections once across planned federation requests") {
       val products =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product
-           |type Query {
-           |  product: Product
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@cost")}
+           |type Query { product: Product }
            |type Product @key(fields: "id") { id: ID! @cost(weight: 4) }
            |""".stripMargin
       val reviews  =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external", "@cost")}
            |type Product @key(fields: "id") { id: ID! @external expensive: String @cost(weight: 5) }
            |""".stripMargin
       for {
@@ -922,16 +738,14 @@ object OperationCostSpec extends ZIOSpecDefault {
           stub(
             """{"data":{"_entities":[{"expensive":"yes"}]}}"""
           )
-        rejected       <- costLimitedGateway(10)(
-                            Subgraph.federation("products", productsRemote.endpoint, products),
-                            Subgraph.federation("reviews", reviewsRemote.endpoint, reviews)
-                          ).interpreter
+        rejected       <- productsAndReviews(productsRemote, reviewsRemote, products, reviews)
+                            .withConfig(_.withMaxOperationCost(10))
+                            .interpreter
         rejectedResult <- rejected.execute("{ product { expensive } }")
         rejectedSent   <- productsRemote.requests.get.zip(reviewsRemote.requests.get)
-        accepted       <- costLimitedGateway(11)(
-                            Subgraph.federation("products", productsRemote.endpoint, products),
-                            Subgraph.federation("reviews", reviewsRemote.endpoint, reviews)
-                          ).interpreter
+        accepted       <- productsAndReviews(productsRemote, reviewsRemote, products, reviews)
+                            .withConfig(_.withMaxOperationCost(11))
+                            .interpreter
         acceptedResult <- accepted.execute("{ product { expensive } }")
         sent           <- productsRemote.requests.get.zip(reviewsRemote.requests.get)
       } yield assertTrue(
@@ -946,36 +760,22 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("propagates list sizes into downstream entity fetches") {
       val products =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@listSize"]) { query: Query }
-           |$federationDirectives
-           |$listSizeDefinition
-           |union _Entity = Product
-           |type Query {
-           |  products: [Product!]! @listSize(assumedSize: 3)
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@listSize")}
+           |type Query { products: [Product!]! @listSize(assumedSize: 3) }
            |type Product @key(fields: "id") { id: ID! }
            |""".stripMargin
       val reviews  =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external"]) { query: Query }
-           |$federationDirectives
-           |union _Entity = Product
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external")}
            |type Product @key(fields: "id") { id: ID! @external reviews: Review }
            |type Review { body: String }
            |""".stripMargin
       for {
         productsRemote <- stub("{}")
         reviewsRemote  <- stub("{}")
-        runtime        <- costLimitedGateway(8)(
-                            Subgraph.federation("products", productsRemote.endpoint, products),
-                            Subgraph.federation("reviews", reviewsRemote.endpoint, reviews)
-                          ).interpreter
+        runtime        <- productsAndReviews(productsRemote, reviewsRemote, products, reviews)
+                            .withConfig(_.withMaxOperationCost(8))
+                            .interpreter
         result         <- runtime.execute("{ products { reviews { body } } }")
         sent           <- productsRemote.requests.get.zip(reviewsRemote.requests.get)
       } yield assertTrue(
@@ -987,27 +787,14 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("propagates sized fields into a downstream entity fetch") {
       val cursors =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external", "@listSize"]) { query: Query }
-           |$federationDirectives
-           |$listSizeDefinition
-           |union _Entity = Cursor
-           |type Query {
-           |  cursor: Cursor! @listSize(assumedSize: 3, sizedFields: ["page"])
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external", "@listSize")}
+           |type Query { cursor: Cursor! @listSize(assumedSize: 3, sizedFields: ["page"]) }
            |type Cursor @key(fields: "id") { id: ID! page: [Book!]! @external }
            |type Book { placeholder: String }
            |""".stripMargin
       val books   =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external"]) { query: Query }
-           |$federationDirectives
-           |union _Entity = Cursor
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external")}
            |type Cursor @key(fields: "id") { id: ID! @external page: [Book!]! }
            |type Book { title: String }
            |""".stripMargin
@@ -1029,41 +816,20 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("takes the maximum of mutually exclusive concrete entity fetches") {
       val nodes    =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product | User
-           |type Query {
-           |  node: Node
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@cost")}
+           |type Query { node: Node }
            |interface Node { id: ID! }
            |type Product implements Node @key(fields: "id") { id: ID! }
            |type User implements Node @key(fields: "id") { id: ID! }
            |""".stripMargin
       val products =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external", "@cost")}
            |type Product @key(fields: "id") { id: ID! @external productInfo: String @cost(weight: 5) }
            |""".stripMargin
       val users    =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@external", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = User
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@external", "@cost")}
            |type User @key(fields: "id") { id: ID! @external userInfo: String @cost(weight: 7) }
            |""".stripMargin
       val query    = "{ node { ... on Product { productInfo } ... on User { userInfo } } }"
@@ -1098,15 +864,10 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("charges entity fetches conditioned on union members as the fetch they merge into") {
       val cards                                    =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product | User
+           |${costPreamble("@key", "@cost")}
            |type Query {
            |  card: Card
            |  items: [Item]
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
            |}
            |type Card { components: [Component] }
            |union Component = ComponentA | ComponentB | ComponentC
@@ -1125,14 +886,7 @@ object OperationCostSpec extends ZIOSpecDefault {
            |""".stripMargin
       val products                                 =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = Product | User
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@cost")}
            |type Product @key(fields: "id") {
            |  id: ID!
            |  a: String @cost(weight: 5)
@@ -1144,14 +898,7 @@ object OperationCostSpec extends ZIOSpecDefault {
            |""".stripMargin
       val users                                    =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@key", "@cost"]) { query: Query }
-           |$federationDirectives
-           |$costDefinition
-           |union _Entity = User
-           |type Query {
-           |  _entities(representations: [_Any!]!): [_Entity]!
-           |  _service: _Service!
-           |}
+           |${costPreamble("@key", "@cost")}
            |type User @key(fields: "id") { id: ID! name: String @cost(weight: 9) }
            |""".stripMargin
       // Each operation costs the same as one selecting the merged fields under a single member.
@@ -1212,8 +959,7 @@ object OperationCostSpec extends ZIOSpecDefault {
     test("uses the maximum cost declared for a shared field") {
       def shared(weight: Int) =
         s"""
-           |schema @link(url: "https://specs.apollo.dev/federation/v2.9", import: ["@cost", "@shareable"]) { query: Query }
-           |$directives
+           |${costPreamble("@cost", "@shareable")}
            |type Query { value: String @shareable @cost(weight: $weight) }
            |""".stripMargin
       for {
@@ -1238,15 +984,7 @@ object OperationCostSpec extends ZIOSpecDefault {
           |type Query { value: String }
           |type Mutation { update: String }
           |""".stripMargin
-      for {
-        remote  <- stub("""{"data":{"update":"ok"}}""")
-        runtime <- costLimitedGateway(9)(Subgraph.graphql("mutation", remote.endpoint, mutationSchema)).interpreter
-        result  <- runtime.execute("mutation { update }")
-        sent    <- remote.requests.get
-      } yield assertTrue(
-        result.errors.flatMap(codeOf) == List("COST_ESTIMATED_TOO_EXPENSIVE"),
-        sent.isEmpty
-      )
+      assertCost(mutationSchema, "mutation { update }", 10)
     },
     test("rejects a non-positive operation cost limit at build time") {
       for {

@@ -81,6 +81,17 @@ object SecurityPolicySpec extends ZIOSpecDefault {
 
   private val allowAll: PhaseHooks[Any] = PhaseHooks.authorization[Any](_ => ZIO.unit)
 
+  private def claimsGateway[R](remote: Stub, hooks: PhaseHooks[R]) =
+    Gateway
+      .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
+      .withPhaseHooks(hooks)
+      .interpreter
+
+  private def schemaDiagnostics(name: String, schema: String, hooks: PhaseHooks[Any] = PhaseHooks.empty) =
+    compositionDiagnostics(
+      Gateway.compose(Subgraph.federation(name, unreachableEndpoint, schema)).withPhaseHooks(hooks)
+    )
+
   private def rejectRecording(observed: Ref[List[SecurityRequirement]]): PhaseHooks[Any] =
     PhaseHooks.authorization(operation => observed.set(operation.securityRequirements) *> ZIO.fail(Denial()))
 
@@ -121,10 +132,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
             """{"data":{"open":"ok","login":"ok","scoped":"ok","other":"ok","empty":"ok","emptyAlternative":"ok"}}"""
           )
         claims  <- FiberRef.make(Option.empty[Claims])
-        runtime <- Gateway
-                     .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
-                     .withPhaseHooks(PhaseHooks.fromClaims(claims.get)(claimScopes))
-                     .interpreter
+        runtime <- claimsGateway(remote, PhaseHooks.fromClaims(claims.get)(claimScopes))
         results <- ZIO.foreach(cases) { case (query, scope, allowed) =>
                      claims.locally(scope.map(Claims(_)))(runtime.execute(query)).map { result =>
                        assertTrue(
@@ -147,10 +155,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
                       def current: Task[Option[Claims]] = calls.update(_ + 1) *> claims.get
                     }
         policy    = PhaseHooks.fromClaims(ZIO.serviceWithZIO[RequestClaims](_.current))(claimScopes)
-        runtime  <- Gateway
-                      .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
-                      .withPhaseHooks(policy)
-                      .interpreter
+        runtime  <- claimsGateway(remote, policy)
         allowed  <- claims
                       .locally(Some(Claims("admin")))(runtime.execute(query))
                       .provideLayer(ZLayer.succeed(service))
@@ -174,10 +179,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
         remote          <- stub("""{"data":{"open":"ok"}}""")
         calls           <- Ref.make(0)
         readClaims       = calls.update(_ + 1) *> ZIO.fail(new RuntimeException("claims-secret"))
-        runtime         <- Gateway
-                             .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
-                             .withPhaseHooks(PhaseHooks.fromClaims[Any, Claims](readClaims)(claimScopes))
-                             .interpreter
+        runtime         <- claimsGateway(remote, PhaseHooks.fromClaims[Any, Claims](readClaims)(claimScopes))
         publicResult    <- runtime.executeRequest(query)
         introspection   <- runtime.execute("{ __schema { queryType { name } } }")
         protectedResult <- runtime.executeRequest(
@@ -197,10 +199,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
       val scopes: Claims => Set[String] = _ => throw new RuntimeException("scopes-secret")
       for {
         remote  <- stub("""{"data":{"login":"ok"}}""")
-        runtime <- Gateway
-                     .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
-                     .withPhaseHooks(PhaseHooks.fromClaims(ZIO.some(Claims("")))(scopes))
-                     .interpreter
+        runtime <- claimsGateway(remote, PhaseHooks.fromClaims(ZIO.some(Claims("")))(scopes))
         result  <- runtime.execute("{ login }")
         sent    <- remote.requests.get
       } yield assertTrue(result.errors.map(_.msg) == List("Operation authorization failed."), sent.isEmpty)
@@ -211,10 +210,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
       for {
         remote       <- stub("""{"data":{"node":{"_caliban_gateway_runtime_typename":"Public","value":"ok"}}}""")
         claims       <- FiberRef.make(Option.empty[Claims])
-        runtime      <- Gateway
-                          .compose(Subgraph.federation("claims", remote.endpoint, claimsSchema))
-                          .withPhaseHooks(PhaseHooks.fromClaims(claims.get)(claimScopes))
-                          .interpreter
+        runtime      <- claimsGateway(remote, PhaseHooks.fromClaims(claims.get)(claimScopes))
         rejected     <- claims.locally(Some(Claims("")))(runtime.execute(query))
         publicResult <- runtime.execute("{ node { ... on Public { value } } }")
         allowed      <- claims.locally(Some(Claims("read:private")))(runtime.execute(query))
@@ -233,11 +229,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
       )
       ZIO
         .foreach(hooks) { hook =>
-          compositionDiagnostics(
-            Gateway
-              .compose(Subgraph.federation("secure", unreachableEndpoint, securitySchema))
-              .withPhaseHooks(hook)
-          )
+          schemaDiagnostics("secure", securitySchema, hook)
         }
         .map(diagnostics =>
           assertTrue(
@@ -328,8 +320,14 @@ object SecurityPolicySpec extends ZIOSpecDefault {
     test("coerces single security requirement values to nested requirement lists") {
       val schema =
         s"""
-           |${federationSchemaPreambleWithQueryRoot("@policy", "@requiresScopes", "@inaccessible", "@requires", "@key")
-            .replace("v2.3", "v2.9")}
+           |${federationSchemaPreambleWithQueryRootAt(
+            "v2.9",
+            "@policy",
+            "@requiresScopes",
+            "@inaccessible",
+            "@requires",
+            "@key"
+          )}
            |directive @policy(policies: [[String!]!]!) on FIELD_DEFINITION
            |directive @requiresScopes(scopes: [[String!]!]!) on FIELD_DEFINITION
            |directive @requires(fields: federation__FieldSet!) on FIELD_DEFINITION
@@ -389,24 +387,22 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(Gateway.compose(Subgraph.federation("policy", unreachableEndpoint, schema))).map {
-        diagnostics =>
-          def missing(field: String, directive: String, dependency: String) =
-            s"[policy] Field '$field' does not specify sufficient Federation security requirements for $directive dependency '$dependency'."
-          assertTrue(
-            diagnostics == List(
-              missing("Product.bridge", "@requires", "Product.secret"),
-              missing("Product.weaker", "@requires", "Product.secret"),
-              missing("Transaction.amount", "@fromContext", "User.token")
-            )
+      schemaDiagnostics("policy", schema).map { diagnostics =>
+        def missing(field: String, directive: String, dependency: String) =
+          s"[policy] Field '$field' does not specify sufficient Federation security requirements for $directive dependency '$dependency'."
+        assertTrue(
+          diagnostics == List(
+            missing("Product.bridge", "@requires", "Product.secret"),
+            missing("Product.weaker", "@requires", "Product.secret"),
+            missing("Transaction.amount", "@fromContext", "User.token")
           )
+        )
       }
     },
     test("rejects policy dependencies on a custom query root") {
       val schema =
         s"""
-           |${federationSchemaPreambleWithQueryRoot("@policy", "@inaccessible", "@requires")
-            .replace("v2.3", "v2.9")
+           |${federationSchemaPreambleWithQueryRootAt("v2.9", "@policy", "@inaccessible", "@requires")
             .replace("query: Query", "query: RootQuery")}
            |directive @policy(policies: [[String!]!]!) on FIELD_DEFINITION
            |directive @requires(fields: federation__FieldSet!) on FIELD_DEFINITION
@@ -417,22 +413,18 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(Gateway.compose(Subgraph.federation("secure", unreachableEndpoint, schema))).map(
-        diagnostics =>
-          assertTrue(
-            diagnostics == List(
-              "[secure] Field 'Query.visible' does not specify sufficient Federation security requirements for @requires dependency 'Query.secret'."
-            )
+      schemaDiagnostics("secure", schema).map(diagnostics =>
+        assertTrue(
+          diagnostics == List(
+            "[secure] Field 'Query.visible' does not specify sufficient Federation security requirements for @requires dependency 'Query.secret'."
           )
+        )
       )
     },
     test("blocks fields that declare the @policy requirements of their dependencies") {
       val schema =
         s"""
-           |${federationSchemaPreambleWithQueryRoot("@policy", "@inaccessible", "@requires", "@key").replace(
-            "v2.3",
-            "v2.9"
-          )}
+           |${federationSchemaPreambleWithQueryRootAt("v2.9", "@policy", "@inaccessible", "@requires", "@key")}
            |directive @policy(policies: [[String!]!]!) on FIELD_DEFINITION
            |directive @requires(fields: federation__FieldSet!) on FIELD_DEFINITION
            |type Query { product: Product }
@@ -472,12 +464,11 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(Gateway.compose(Subgraph.federation("federation-one", unreachableEndpoint, schema))).map {
-        diagnostics =>
-          assertTrue(
-            diagnostics.exists(message => message.startsWith("[federation-one]") && message.contains("@authenticated")),
-            diagnostics.exists(message => message.startsWith("[federation-one]") && message.contains("@requiresScopes"))
-          )
+      schemaDiagnostics("federation-one", schema).map { diagnostics =>
+        assertTrue(
+          diagnostics.exists(message => message.startsWith("[federation-one]") && message.contains("@authenticated")),
+          diagnostics.exists(message => message.startsWith("[federation-one]") && message.contains("@requiresScopes"))
+        )
       }
     },
     test("retains security applications from every composed subgraph field") {
@@ -676,11 +667,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(
-        Gateway
-          .compose(Subgraph.federation("hidden", unreachableEndpoint, schema))
-          .withPhaseHooks(allowAll)
-      ).map(diagnostics =>
+      schemaDiagnostics("hidden", schema, allowAll).map(diagnostics =>
         assertTrue(
           diagnostics.exists(message =>
             message.startsWith("[hidden]") && message.contains("@authenticated") && message.contains("Product.secret")
@@ -705,11 +692,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(
-        Gateway
-          .compose(Subgraph.federation("transitive", unreachableEndpoint, schema))
-          .withPhaseHooks(allowAll)
-      ).map(diagnostics =>
+      schemaDiagnostics("transitive", schema, allowAll).map(diagnostics =>
         assertTrue(
           diagnostics.exists(message =>
             message.startsWith("[transitive]") && message.contains("Product.shipping") &&
@@ -741,11 +724,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(
-        Gateway
-          .compose(Subgraph.federation("context-security", unreachableEndpoint, schema))
-          .withPhaseHooks(allowAll)
-      ).map(diagnostics =>
+      schemaDiagnostics("context-security", schema, allowAll).map(diagnostics =>
         assertTrue(
           diagnostics.exists(message =>
             message.startsWith("[context-security]") && message.contains("Transaction.amount") &&
@@ -806,7 +785,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
     test("checks transitive requirements of an interface object field against each implementation") {
       val users   =
         s"""
-           |${federationSchemaPreambleWithQueryRoot("@key", "@requiresScopes").replace("v2.3", "v2.9")}
+           |${federationSchemaPreambleWithQueryRootAt("v2.9", "@key", "@requiresScopes")}
            |directive @requiresScopes(scopes: [[String!]!]!) on FIELD_DEFINITION | OBJECT
            |type Query { guest: Guest }
            |interface Account @key(fields: "id") { id: ID! ssn: String }
@@ -819,7 +798,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |""".stripMargin
       val profile =
         s"""
-           |${federationSchemaPreamble("@key", "@interfaceObject", "@external", "@requires").replace("v2.3", "v2.9")}
+           |${federationSchemaPreambleAt("v2.9", "@key", "@interfaceObject", "@external", "@requires")}
            |directive @requires(fields: federation__FieldSet!) on FIELD_DEFINITION
            |type Account @key(fields: "id") @interfaceObject {
            |  id: ID!
@@ -870,11 +849,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(
-        Gateway
-          .compose(Subgraph.federation("fragments", unreachableEndpoint, schema))
-          .withPhaseHooks(allowAll)
-      ).map(diagnostics =>
+      schemaDiagnostics("fragments", schema, allowAll).map(diagnostics =>
         assertTrue(
           diagnostics == List(
             "[fragments] Field 'User.bridge' does not specify sufficient Federation security requirements for @requires dependency 'User.secret'."
@@ -895,15 +870,14 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(Gateway.compose(Subgraph.federation("values", unreachableEndpoint, schema))).map(
-        diagnostics =>
-          assertTrue(
-            diagnostics == List(
-              "[values] Variable '$group' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.group'.",
-              "[values] Variable '$policy' is not allowed in argument 'policies' on Federation @policy at 'Query.policy'.",
-              "[values] Variable '$scope' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.nested'."
-            )
+      schemaDiagnostics("values", schema).map(diagnostics =>
+        assertTrue(
+          diagnostics == List(
+            "[values] Variable '$group' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.group'.",
+            "[values] Variable '$policy' is not allowed in argument 'policies' on Federation @policy at 'Query.policy'.",
+            "[values] Variable '$scope' is not allowed in argument 'scopes' on Federation @requiresScopes at 'Query.nested'."
           )
+        )
       )
     },
     test("leaves an unrelated unimported directive with the same local name alone") {
@@ -951,7 +925,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
 
       for {
         rejected <- ZIO.foreach(schemas) { case (name, schema) =>
-                      compositionDiagnostics(Gateway.compose(Subgraph.federation(name, unreachableEndpoint, schema)))
+                      schemaDiagnostics(name, schema)
                         .map(name -> _)
                     }
         ordinary <-
@@ -976,13 +950,12 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |type Query { value: String @policy(policies: [["owner"]]) }
            |""".stripMargin
 
-      compositionDiagnostics(Gateway.compose(Subgraph.federation("old-federation", unreachableEndpoint, schema))).map {
-        diagnostics =>
-          assertTrue(
-            diagnostics.exists(message =>
-              message.startsWith("[old-federation]") && message.contains("@policy") && message.contains("version")
-            )
+      schemaDiagnostics("old-federation", schema).map { diagnostics =>
+        assertTrue(
+          diagnostics.exists(message =>
+            message.startsWith("[old-federation]") && message.contains("@policy") && message.contains("version")
           )
+        )
       }
     },
     test("rejects recognized Federation directives at unsupported schema locations") {
@@ -1007,9 +980,7 @@ object SecurityPolicySpec extends ZIOSpecDefault {
            |}
            |""".stripMargin
 
-      compositionDiagnostics(
-        Gateway.compose(Subgraph.federation("invalid-locations", unreachableEndpoint, schema))
-      ).map(diagnostics =>
+      schemaDiagnostics("invalid-locations", schema).map(diagnostics =>
         assertTrue(
           diagnostics.exists(message =>
             message.startsWith("[invalid-locations]") && message.contains("@authenticated") &&

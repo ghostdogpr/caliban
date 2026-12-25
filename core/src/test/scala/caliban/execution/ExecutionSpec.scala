@@ -50,6 +50,18 @@ object ExecutionSpec extends ZIOSpecDefault {
     }
   }
 
+  private def checkWithoutValidation(api: GraphQL[Any], cases: List[(String, Either[String, String])]) =
+    ZIO.foldLeft(cases)(assertCompletes) { case (acc, (query, expected)) =>
+      api.interpreter
+        .flatMap(i => ZIO.scoped(Configurator.setSkipValidation(true) *> i.execute(query)))
+        .map(response =>
+          acc && expected.fold(
+            msg => assertTrue(response.errors.exists(_.msg.contains(msg))),
+            data => assertTrue(response.data.toString == data)
+          )
+        )
+    }
+
   override def spec =
     suite("ExecutionSpec")(
       test("skip directive") {
@@ -192,8 +204,6 @@ object ExecutionSpec extends ZIOSpecDefault {
         }
       },
       test("default values for variables in directives") {
-        import io.circe.syntax._
-
         case class TestQuery(field1: String, field2: String)
         case class Query(test: TestQuery)
         val api = graphQL(RootResolver(Query(TestQuery(field1 = "1234", field2 = "5421"))))
@@ -235,66 +245,35 @@ object ExecutionSpec extends ZIOSpecDefault {
         }
       },
       test("respects variables that are not provided") {
-        sealed trait ThreeState
-        object ThreeState {
-          case object Undefined extends ThreeState
-          case object Null      extends ThreeState
-          case object Value     extends ThreeState
+        implicit val argBuilder: ArgBuilder[TriState[Boolean]] = TriState.argBuilder
+        implicit val schema: Schema[Any, TriState[Boolean]]    =
+          TriState.schemaCustom(PureStep(StringValue("undefined")))
 
-          def fromOption[T](o: Option[T]) = o.fold[ThreeState](Null)(_ => Value)
-        }
-
-        implicit val argBuilder: ArgBuilder[ThreeState] = new ArgBuilder[ThreeState] {
-          private val base = ArgBuilder.option(ArgBuilder.boolean)
-
-          override def build(input: InputValue) = base.build(input).map(ThreeState.fromOption(_))
-
-          override def buildMissing(default: Option[String]) = default match {
-            case None    => Right(ThreeState.Undefined)
-            case Some(v) => base.buildMissing(Some(v)).map(ThreeState.fromOption(_))
-          }
-        }
-
-        implicit val schema: Schema[Any, ThreeState] = Schema.optionSchema(Schema.booleanSchema).contramap {
-          case ThreeState.Undefined => None
-          case ThreeState.Null      => Some(false)
-          case ThreeState.Value     => Some(true)
-        }
-
-        case class Args(term: String, state: ThreeState)
-        case class Test(getState: Args => ThreeState)
+        case class Args(term: String, state: TriState[Boolean])
+        case class Test(getState: Args => TriState[Boolean])
         val api          = graphQL(RootResolver(Test(_.state)))
         val query        = """query test($term: String!, $state: Boolean) { getState(term: $term, state: $state) }"""
         val queryDefault =
           """query test($term: String!, $state: Boolean = null) { getState(term: $term, state: $state) }"""
 
-        def execute(query: String, state: ThreeState) = {
-          val vars = Map(
-            "term"  -> Some(StringValue("search")),
-            "state" -> (state match {
-              case ThreeState.Undefined => None
-              case ThreeState.Null      => Some(NullValue)
-              case ThreeState.Value     => Some(BooleanValue(false))
-            })
-          ).collect { case (k, Some(v)) => k -> v }
-          api.interpreter.flatMap(_.execute(query, None, vars))
-        }
+        def execute(query: String, state: (String, InputValue)*) =
+          api.interpreter.flatMap(_.execute(query, None, Map("term" -> StringValue("search")) ++ state))
 
         for {
-          undefined    <- execute(query, ThreeState.Undefined)
-          nul          <- execute(query, ThreeState.Null)
-          value        <- execute(query, ThreeState.Value)
-          default      <- execute(queryDefault, ThreeState.Undefined)
-          defaultValue <- execute(queryDefault, ThreeState.Value)
-        } yield assertTrue(undefined.data.toString == """{"getState":null}""") &&
-          assertTrue(nul.data.toString == """{"getState":false}""") &&
-          assertTrue(value.data.toString == """{"getState":true}""") &&
-          assertTrue(default.data.toString == """{"getState":false}""") &&
-          assertTrue(defaultValue.data.toString == """{"getState":true}""")
+          undefined    <- execute(query)
+          nul          <- execute(query, "state" -> NullValue)
+          value        <- execute(query, "state" -> BooleanValue(false))
+          default      <- execute(queryDefault)
+          defaultValue <- execute(queryDefault, "state" -> BooleanValue(false))
+        } yield assertTrue(
+          undefined.data.toString == """{"getState":"undefined"}""",
+          nul.data.toString == """{"getState":null}""",
+          value.data.toString == """{"getState":false}""",
+          default.data.toString == """{"getState":null}""",
+          defaultValue.data.toString == """{"getState":false}"""
+        )
       },
       test("field function") {
-        import io.circe.syntax._
-
         case class Character(name: String = "Bob")
         case class Test(character: Field => Character)
         val api   = graphQL(RootResolver(Test(_ => Character())))
@@ -306,8 +285,6 @@ object ExecutionSpec extends ZIOSpecDefault {
         }
       },
       test("field function with input") {
-        import io.circe.syntax._
-
         case class NameInput(name: String)
         case class Character(name: String)
         case class Test(character: Field => NameInput => Character)
@@ -320,7 +297,6 @@ object ExecutionSpec extends ZIOSpecDefault {
         }
       },
       test("""input can contain field named "value"""") {
-        import io.circe.syntax._
         case class NonNegInt(value: Int)
         case class Args(int: NonNegInt, value: String)
         case class Test(q: Args => Unit)
@@ -365,20 +341,6 @@ object ExecutionSpec extends ZIOSpecDefault {
 
         interpreter.flatMap(_.execute(query, None, Map("name" -> StringValue("Amos Burton")))).map { response =>
           assertTrue(response.data.toString == """{"exists":true}""")
-        }
-      },
-      test("skip directive") {
-        val interpreter = graphQL(resolver).interpreter
-        val query       = gqldoc("""
-             query test{
-               amos: character(name: "Amos Burton") {
-                 name
-                 nicknames @skip(if: true)
-               }
-             }""")
-
-        interpreter.flatMap(_.execute(query)).map { response =>
-          assertTrue(response.data.toString == """{"amos":{"name":"Amos Burton"}}""")
         }
       },
       test("empty selection sets") {
@@ -538,7 +500,6 @@ object ExecutionSpec extends ZIOSpecDefault {
         }
       },
       test("mapError") {
-        import io.circe.syntax._
         case class Test(either: Either[Int, String])
         val api   = graphQL(RootResolver(Test(Right("ok"))))
         val query = """query{ unknown }"""
@@ -551,7 +512,6 @@ object ExecutionSpec extends ZIOSpecDefault {
           assertTrue(resp == """{"data":null,"errors":[{"message":"my custom error"}]}""")
       },
       test("customErrorEffectSchema") {
-        import io.circe.syntax._
         case class Test(test: IO[Int, String])
 
         implicit def customEffectSchema[A](implicit s: Schema[Any, A]): Schema[Any, IO[Int, A]] =
@@ -1020,7 +980,6 @@ object ExecutionSpec extends ZIOSpecDefault {
             |}""".stripMargin
         interpreter
           .flatMap(_.execute(query))
-          .debug
           .map(_.data.toString)
           .map(result => assertTrue(result == """{"user":{"test":"UserArgs(123)"}}"""))
       },
@@ -1714,16 +1673,7 @@ object ExecutionSpec extends ZIOSpecDefault {
           }""") -> Left("Exactly one key must be specified for oneOf inputs")
         )
 
-        ZIO.foldLeft(cases)(assertCompletes) { case (acc, (query, expected)) =>
-          api.interpreter
-            .flatMap(i => ZIO.scoped(Configurator.setSkipValidation(true) *> i.execute(query)))
-            .map(response =>
-              acc && expected.fold(
-                msg => assertTrue(response.errors.exists(_.msg.contains(msg))),
-                data => assertTrue(response.data.toString == data)
-              )
-            )
-        }
+        checkWithoutValidation(api, cases)
       },
       test("oneOf input optional") {
 
@@ -1760,16 +1710,7 @@ object ExecutionSpec extends ZIOSpecDefault {
           }""") -> Left("Exactly one key must be specified for oneOf inputs")
         )
 
-        ZIO.foldLeft(cases)(assertCompletes) { case (acc, (query, expected)) =>
-          api.interpreter
-            .flatMap(i => ZIO.scoped(Configurator.setSkipValidation(true) *> i.execute(query)))
-            .map(response =>
-              acc && expected.fold(
-                msg => assertTrue(response.errors.exists(_.msg.contains(msg))),
-                data => assertTrue(response.data.toString == data)
-              )
-            )
-        }
+        checkWithoutValidation(api, cases)
       },
       test("oneOf input inside list") {
 
@@ -1812,16 +1753,7 @@ object ExecutionSpec extends ZIOSpecDefault {
           }""") -> Left("Invalid oneOf input null for trait Wrapper")
         )
 
-        ZIO.foldLeft(cases)(assertCompletes) { case (acc, (query, expected)) =>
-          api.interpreter
-            .flatMap(i => ZIO.scoped(Configurator.setSkipValidation(true) *> i.execute(query)))
-            .map(response =>
-              acc && expected.fold(
-                msg => assertTrue(response.errors.exists(_.msg.contains(msg))),
-                data => assertTrue(response.data.toString == data)
-              )
-            )
-        }
+        checkWithoutValidation(api, cases)
       },
       test("recursive oneOf input") {
         case class Queries(columns: Clause => List[String])

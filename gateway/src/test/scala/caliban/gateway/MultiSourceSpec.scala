@@ -363,12 +363,7 @@ object MultiSourceSpec extends ZIOSpecDefault {
                           """{"data":{"_entities":[{"isExpensive":true,"isAvailable":true}]}}"""
                         else """{"data":{"added":true}}"""
                       )
-          runtime  <- Gateway
-                        .compose(
-                          Subgraph.federation("products", products.endpoint, productsSchema),
-                          Subgraph.federation("reviews", reviews.endpoint, reviewsSchema)
-                        )
-                        .interpreter
+          runtime  <- productsAndReviews(products, reviews, productsSchema, reviewsSchema).interpreter
           response <- runtime.execute(
                         """mutation {
                           |  updated: updateProduct { price isExpensive isAvailable }

@@ -24,19 +24,22 @@ import scala.language.postfixOps
 
 object WrappersSpec extends ZIOSpecDefault {
 
+  private def countingWrapper(ref: Ref[Int], wrapPureValues: Boolean): FieldWrapper[Any] =
+    new FieldWrapper[Any](wrapPureValues) {
+      def wrap[R1 <: Any](
+        query: ZQuery[R1, ExecutionError, ResponseValue],
+        info: FieldInfo
+      ): ZQuery[R1, ExecutionError, ResponseValue] =
+        ZQuery.fromZIO(ref.update(_ + 1)) *> query
+    }
+
   override def spec =
     suite("WrappersSpec")(
       test("wrapPureValues false") {
         case class Test(a: Int, b: UIO[Int])
         for {
           ref         <- Ref.make[Int](0)
-          wrapper      = new FieldWrapper[Any](false) {
-                           def wrap[R1 <: Any](
-                             query: ZQuery[R1, ExecutionError, ResponseValue],
-                             info: FieldInfo
-                           ): ZQuery[R1, ExecutionError, ResponseValue] =
-                             ZQuery.fromZIO(ref.update(_ + 1)) *> query
-                         }
+          wrapper      = countingWrapper(ref, wrapPureValues = false)
           interpreter <- (graphQL(RootResolver(Test(1, ZIO.succeed(2)))) @@ wrapper).interpreter.orDie
           query        = gqldoc("""{ a b }""")
           _           <- interpreter.execute(query)
@@ -47,13 +50,7 @@ object WrappersSpec extends ZIOSpecDefault {
         case class Test(a: Int, b: UIO[Int])
         for {
           ref         <- Ref.make[Int](0)
-          wrapper      = new FieldWrapper[Any](true) {
-                           def wrap[R1 <: Any](
-                             query: ZQuery[R1, ExecutionError, ResponseValue],
-                             info: FieldInfo
-                           ): ZQuery[R1, ExecutionError, ResponseValue] =
-                             ZQuery.fromZIO(ref.update(_ + 1)) *> query
-                         }
+          wrapper      = countingWrapper(ref, wrapPureValues = true)
           interpreter <- (graphQL(RootResolver(Test(1, ZIO.succeed(2)))) @@ wrapper).interpreter.orDie
           query        = gqldoc("""{ a b }""")
           _           <- interpreter.execute(query)
@@ -67,21 +64,9 @@ object WrappersSpec extends ZIOSpecDefault {
         case class Test(a0: Obj1, b: UIO[Int])
         for {
           ref1        <- Ref.make[Int](0)
-          wrapper1     = new FieldWrapper[Any](true) {
-                           def wrap[R1 <: Any](
-                             query: ZQuery[R1, ExecutionError, ResponseValue],
-                             info: FieldInfo
-                           ): ZQuery[R1, ExecutionError, ResponseValue] =
-                             ZQuery.fromZIO(ref1.update(_ + 1)) *> query
-                         }
+          wrapper1     = countingWrapper(ref1, wrapPureValues = true)
           ref2        <- Ref.make[Int](0)
-          wrapper2     = new FieldWrapper[Any](false) {
-                           def wrap[R1 <: Any](
-                             query: ZQuery[R1, ExecutionError, ResponseValue],
-                             info: FieldInfo
-                           ): ZQuery[R1, ExecutionError, ResponseValue] =
-                             ZQuery.fromZIO(ref2.update(_ + 1)) *> query
-                         }
+          wrapper2     = countingWrapper(ref2, wrapPureValues = false)
           interpreter <-
             (graphQL(RootResolver(Test(Obj1(List(Obj2(1))), ZIO.succeed(2)))) @@ wrapper1 @@ wrapper2).interpreter.orDie
           query        = gqldoc("""{ a0 { a1 { a2 } } b }""")

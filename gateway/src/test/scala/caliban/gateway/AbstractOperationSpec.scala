@@ -334,10 +334,8 @@ object AbstractOperationSpec extends ZIOSpecDefault {
             } yield assertTrue(
               forwardResult.errors.isEmpty,
               result.errors.isEmpty,
-              field(forwardResult.data, "anotherUsers").exists {
-                case ListValue(value :: Nil) => field(value, "username").contains(StringValue("ada"))
-                case _                       => false
-              },
+              listValues(field(forwardResult.data, "anotherUsers")).flatMap(field(_, "username")) ==
+                List(StringValue("ada")),
               user.flatMap(field(_, "username")).contains(StringValue("ada")),
               representations.exists(_.toString.contains("NodeWithName"))
             )
@@ -438,23 +436,15 @@ object AbstractOperationSpec extends ZIOSpecDefault {
           valid    <- ZIO.foreach(sent.filterNot(_.query.exists(_.contains("_entities"))))(
                         validateRequest(accountSchema, _).exit
                       )
+          names     = List(StringValue("u1-name"), StringValue("a1-name"))
+          values    = listValues(field(result.data, "accounts"))
         } yield assertTrue(
           result.errors.isEmpty,
           valid.forall(_.isSuccess),
-          field(result.data, "users").exists {
-            case ListValue(value :: Nil) => field(value, "name").contains(StringValue("u1-name"))
-            case _                       => false
-          },
-          field(result.data, "accounts").exists {
-            case ListValue(values) =>
-              values.forall(value =>
-                field(value, "name").nonEmpty && field(value, "similarAccounts").exists {
-                  case ListValue(nested) => nested.forall(field(_, "name").nonEmpty)
-                  case _                 => false
-                }
-              )
-            case _                 => false
-          }
+          listValues(field(result.data, "users")).flatMap(field(_, "name")) == names.take(1),
+          values.flatMap(field(_, "name")) == names,
+          values.map(account => listValues(field(account, "similarAccounts")).flatMap(field(_, "name"))) ==
+            List(names, names)
         )
       },
       test("gates an ordinary concrete lookup by the abstract runtime type") {

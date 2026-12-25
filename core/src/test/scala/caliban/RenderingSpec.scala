@@ -204,20 +204,6 @@ object RenderingSpec extends ZIOSpecDefault {
           renderedType == "\n\"\"\"\nA multiline \"TestType\" description\ngiven inside \\\"\"\"-quotes\n\n\"\"\"\ntype TestType\n"
         )
       },
-      test("it should round-trip a compact block-string description ending in backslash-quote") {
-        val description       = "A multiline description\nending in \\\""
-        val testType          = __Type(
-          __TypeKind.SCALAR,
-          name = Some("TestType"),
-          description = Some(description)
-        )
-        val rendered          = DocumentRenderer.typesRenderer.renderCompact(List(testType))
-        val parsedDescription = Parser
-          .parseQuery(rendered)
-          .toOption
-          .flatMap(_.definitions.collectFirst { case d: TypeDefinition.ScalarTypeDefinition => d.description }.flatten)
-        assertTrue(parsedDescription.contains(description))
-      },
       test("it should round-trip multiline variable descriptions") {
         val descriptions = List("a\n  b", "a\nb\\", "  a\n  b", "\ta\n\tb")
         val roundTripped = descriptions.map { description =>
@@ -233,52 +219,34 @@ object RenderingSpec extends ZIOSpecDefault {
         }
         assertTrue(roundTripped == descriptions.map(Some(_)))
       },
-      test("it should round-trip a multiline description containing control characters") {
-        def roundTrip(description: String) = {
-          val testType          = __Type(
-            __TypeKind.SCALAR,
-            name = Some("TestType"),
-            description = Some(description)
-          )
-          val rendered          = DocumentRenderer.typesRenderer.renderCompact(List(testType))
-          val parsedDescription = Parser
-            .parseQuery(rendered)
+      test("it should round-trip multiline descriptions") {
+        val descriptions = List(
+          "A multiline description\nending in \\\"",
+          "A multiline description\n\"ending in quote\"",
+          "line1\nvalue\f",
+          "line1\nvalue\u0085"
+        )
+        val rendered     = descriptions.map { description =>
+          val testType = __Type(__TypeKind.SCALAR, name = Some("TestType"), description = Some(description))
+          DocumentRenderer.typesRenderer.renderCompact(List(testType))
+        }
+        val documents    = rendered.map(
+          Parser
+            .parseQuery(_)
             .toOption
             .flatMap(_.definitions.collectFirst { case d: TypeDefinition.ScalarTypeDefinition =>
               d.description
             }.flatten)
-          parsedDescription.contains(description) && !rendered.contains('\u0085')
-        }
-        assertTrue(roundTrip("line1\nvalue\f"), roundTrip("line1\nvalue\u0085"))
-      },
-      test("it should render single line descriptions") {
-        val api = graphQL(resolver)
-        checkApi(api)
-      },
-      test("it should render multiple line descriptions") {
-        val api = graphQL(resolver)
-        checkApi(api)
-      },
-      test("it should render single line descriptions ending in quote") {
-        val api = graphQL(resolver)
-        checkApi(api)
-      },
-      test("it should render multi line descriptions ending in quote") {
-        val api = graphQL(resolver)
-        checkApi(api)
+        )
+        assertTrue(documents == descriptions.map(Some(_)), !rendered.exists(_.contains("\u0085")))
       },
       test("it should render compact") {
-        val rendered = DocumentRenderer.renderCompact(graphQL(resolver).toDocument)
+        val api      = graphQL(resolver)
+        val expected =
+          """schema{query:Query} "Description of custom scalar emphasizing proper captain ship names" scalar CaptainShipName@specifiedBy(url:"http://someUrl")@tag union Role@uniondirective=Captain|Engineer|Mechanic|Pilot enum Origin@enumdirective{BELT,EARTH,MARS,MOON@deprecated(reason:"Use: EARTH | MARS | BELT")} input CharacterInput@inputobjdirective{name:String!@external nicknames:[String!]!@required origin:Origin!} interface Human{name:String!@external} type Captain{shipName:CaptainShipName!} type Character implements Human@key(name:"name"){name:String!@external nicknames:[String!]!@required origin:Origin! role:Role} type Engineer{shipName:String!} type Mechanic{shipName:String!} type Narrator implements Human{name:String!} type Pilot{shipName:String!} "Queries" type Query{"Return all characters from a given origin" characters(origin:Origin):[Character!]! character(name:String!):Character@deprecated(reason:"Use `characters`") charactersIn(names:[String!]!@lowercase):[Character!]! exists(character:CharacterInput!):Boolean! human:Human!} """
         assertTrue(
-          rendered ==
-            """schema{query:Query} "Description of custom scalar emphasizing proper captain ship names" scalar CaptainShipName@specifiedBy(url:"http://someUrl")@tag union Role@uniondirective=Captain|Engineer|Mechanic|Pilot enum Origin@enumdirective{BELT,EARTH,MARS,MOON@deprecated(reason:"Use: EARTH | MARS | BELT")} input CharacterInput@inputobjdirective{name:String!@external nicknames:[String!]!@required origin:Origin!} interface Human{name:String!@external} type Captain{shipName:CaptainShipName!} type Character implements Human@key(name:"name"){name:String!@external nicknames:[String!]!@required origin:Origin! role:Role} type Engineer{shipName:String!} type Mechanic{shipName:String!} type Narrator implements Human{name:String!} type Pilot{shipName:String!} "Queries" type Query{"Return all characters from a given origin" characters(origin:Origin):[Character!]! character(name:String!):Character@deprecated(reason:"Use `characters`") charactersIn(names:[String!]!@lowercase):[Character!]! exists(character:CharacterInput!):Boolean! human:Human!} """
-        )
-      },
-      test("it should render compact unconditionally with compact") {
-        val rendered = graphQL(resolver).renderWith(DocumentRenderer.compact)
-
-        assertTrue(
-          rendered == """schema{query:Query} "Description of custom scalar emphasizing proper captain ship names" scalar CaptainShipName@specifiedBy(url:"http://someUrl")@tag union Role@uniondirective=Captain|Engineer|Mechanic|Pilot enum Origin@enumdirective{BELT,EARTH,MARS,MOON@deprecated(reason:"Use: EARTH | MARS | BELT")} input CharacterInput@inputobjdirective{name:String!@external nicknames:[String!]!@required origin:Origin!} interface Human{name:String!@external} type Captain{shipName:CaptainShipName!} type Character implements Human@key(name:"name"){name:String!@external nicknames:[String!]!@required origin:Origin! role:Role} type Engineer{shipName:String!} type Mechanic{shipName:String!} type Narrator implements Human{name:String!} type Pilot{shipName:String!} "Queries" type Query{"Return all characters from a given origin" characters(origin:Origin):[Character!]! character(name:String!):Character@deprecated(reason:"Use `characters`") charactersIn(names:[String!]!@lowercase):[Character!]! exists(character:CharacterInput!):Boolean! human:Human!} """
+          DocumentRenderer.renderCompact(api.toDocument) == expected,
+          api.renderWith(DocumentRenderer.compact) == expected
         )
       },
       test("it should escape control characters in Value toString") {

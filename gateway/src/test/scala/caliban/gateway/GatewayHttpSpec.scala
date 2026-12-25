@@ -3,7 +3,6 @@ package caliban.gateway
 import caliban.Configurator.ExecutionConfiguration
 import caliban.Value.{ NullValue, StringValue }
 import caliban.gateway.GatewayTestSupport._
-import caliban.schema.{ GenericSchema, Schema }
 import caliban._
 import com.github.plokhotnyuk.jsoniter_scala.core.{ readFromString, writeToString }
 import zio._
@@ -12,13 +11,8 @@ import zio.test._
 
 object GatewayHttpSpec extends ZIOSpecDefault {
 
-  private final case class HttpResult(response: Response, body: String)
-
-  private object TimeoutApi extends GenericSchema[Any] {
-    import auto._
-    final case class Query(delayed: UIO[String])
-    implicit val querySchema: Schema[Any, Query] = gen
-    val api                                      = graphQL(RootResolver(Query(ZIO.never)))
+  private final case class HttpResult(response: Response, body: String) {
+    def mediaType: Option[String] = response.headers.get(Header.ContentType).map(_.mediaType.fullType)
   }
 
   private val schema =
@@ -95,9 +89,7 @@ object GatewayHttpSpec extends ZIOSpecDefault {
           headers         <- source.headers.get
         } yield assertTrue(
           query.response.status == Status.Ok,
-          query.response.headers
-            .get(Header.ContentType)
-            .exists(_.mediaType.fullType == "application/graphql-response+json"),
+          query.mediaType.contains("application/graphql-response+json"),
           query.response.headers.get(Header.CacheControl).exists(_.renderedValue == "max-age=60"),
           field(responseValue(query.body), "data").flatMap(field(_, "greeting")).contains(StringValue("hello")),
           mutation.response.status == Status.Ok,
@@ -123,18 +115,17 @@ object GatewayHttpSpec extends ZIOSpecDefault {
       },
       test("returns request timeouts as HTTP 504 without data") {
         for {
-          runtime        <- Gateway
-                              .compose(Subgraph.graphql("service", TimeoutApi.api))
+          runtime        <- localGateway(ZIO.never)
                               .withConfig(_.withRequestTimeout(20.millis))
                               .interpreter
           gqlFiber       <- QuickAdapter(runtime).handlers.api
-                              .runZIO(post(URL.empty, """{"query":"{ delayed }"}"""))
+                              .runZIO(post(URL.empty, """{"query":"{ value }"}"""))
                               .fork
           _              <- TestClock.adjust(20.millis)
           gqlResponse    <- gqlFiber.join
           gqlBody        <- gqlResponse.body.asString.orDie
           legacyFiber    <- QuickAdapter(runtime).handlers.api
-                              .runZIO(post(URL.empty, """{"query":"{ delayed }"}""", "application/json"))
+                              .runZIO(post(URL.empty, """{"query":"{ value }"}""", "application/json"))
                               .fork
           _              <- TestClock.adjust(20.millis)
           legacyResponse <- legacyFiber.join
@@ -262,12 +253,10 @@ object GatewayHttpSpec extends ZIOSpecDefault {
           execution <- execute(post(url, """{"query":"{ failing }"}"""))
         } yield assertTrue(
           gqlParse.response.status == Status.BadRequest,
-          gqlParse.response.headers
-            .get(Header.ContentType)
-            .exists(_.mediaType.fullType == "application/graphql-response+json"),
+          gqlParse.mediaType.contains("application/graphql-response+json"),
           !gqlParse.body.contains("\"data\""),
           legacy.response.status == Status.Ok,
-          legacy.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "application/json"),
+          legacy.mediaType.contains("application/json"),
           legacy.body.contains("\"data\":null"),
           execution.response.status == Status.Ok,
           execution.body.contains("Remote GraphQL request failed.")
@@ -342,22 +331,18 @@ object GatewayHttpSpec extends ZIOSpecDefault {
         } yield assertTrue(
           method.response.status == Status.NotFound,
           accept.response.status == Status.NotAcceptable,
-          fallback.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "application/json"),
-          multipart.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "multipart/mixed"),
+          fallback.mediaType.contains("application/json"),
+          multipart.mediaType.contains("multipart/mixed"),
           multipart.body.contains("\"greeting\":\"hello\""),
-          bounded.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "multipart/mixed"),
+          bounded.mediaType.contains("multipart/mixed"),
           bounded.body.contains("\"greeting\":\"hello\""),
-          quoted.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "multipart/mixed"),
+          quoted.mediaType.contains("multipart/mixed"),
           quoted.body.contains("\"greeting\":\"hello\""),
-          multipartRange.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "multipart/mixed"),
+          multipartRange.mediaType.contains("multipart/mixed"),
           multipartRange.body.contains("\"greeting\":\"hello\""),
-          invalidBoundary.response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "application/json"),
-          wildcard.response.headers
-            .get(Header.ContentType)
-            .exists(_.mediaType.fullType == "application/graphql-response+json"),
-          parameters.response.headers
-            .get(Header.ContentType)
-            .exists(_.mediaType.fullType == "application/graphql-response+json")
+          invalidBoundary.mediaType.contains("application/json"),
+          wildcard.mediaType.contains("application/graphql-response+json"),
+          parameters.mediaType.contains("application/graphql-response+json")
         )
       },
       test("does not infer a server failure from a pathless execution error") {

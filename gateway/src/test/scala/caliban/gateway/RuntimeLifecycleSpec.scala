@@ -31,9 +31,6 @@ object RuntimeLifecycleSpec extends ZIOSpecDefault {
   private def awaitDrain(control: GatewayExecutionControl): UIO[Unit] =
     withLease(control)(ZIO.succeed(true))(_ => ZIO.succeed(false)).repeatUntil(identity).unit
 
-  private def withReservation[A](runtime: GatewayInterpreterImpl[Any])(f: GatewayInterpreter[Any] => UIO[A]): UIO[A] =
-    runtime.use(f)
-
   private def isRejected(runtime: GatewayInterpreterImpl[Any]): UIO[Boolean] =
     runtime.check("{ value }").either.map(_.left.exists(_.getMessage.contains("Gateway is shutting down.")))
 
@@ -57,9 +54,7 @@ object RuntimeLifecycleSpec extends ZIOSpecDefault {
         runtime <- scope.extend(localGateway(ZIO.succeed("accepted")).build)
         leased  <- Promise.make[Nothing, Unit]
         proceed <- Promise.make[Nothing, Unit]
-        request <- withReservation[GraphQLResponse[CalibanError]](runtime)(view =>
-                     leased.succeed(()) *> proceed.await *> view.execute("{ value }")
-                   ).fork
+        request <- runtime.use(view => leased.succeed(()) *> proceed.await *> view.execute("{ value }")).fork
         _       <- leased.await
         closing <- scope.close(Exit.unit).fork
         _       <- awaitDrain(runtime)
@@ -76,7 +71,7 @@ object RuntimeLifecycleSpec extends ZIOSpecDefault {
         scope    <- Scope.make
         runtime  <- scope.extend(localGateway(ZIO.never).build)
         leased   <- Promise.make[Nothing, Unit]
-        request  <- withReservation(runtime)(_ => leased.succeed(()) *> ZIO.never).fork
+        request  <- runtime.use(_ => leased.succeed(()) *> ZIO.never).fork
         _        <- leased.await
         closing  <- scope.close(Exit.unit).fork
         _        <- awaitDrain(runtime)

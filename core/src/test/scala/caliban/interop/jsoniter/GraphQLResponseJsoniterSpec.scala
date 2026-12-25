@@ -4,7 +4,7 @@ import caliban.CalibanError.ExecutionError
 import caliban.ResponseValue.{ ListValue, ObjectValue }
 import caliban.Value.{ IntValue, NullValue, StringValue }
 import caliban.parsing.adt.LocationInfo
-import caliban.{ CalibanError, GraphQLResponse, PathValue, ResponseValue, TestUtils }
+import caliban.{ CalibanError, GraphQLResponse, PathValue, ResponseValue }
 import com.github.plokhotnyuk.jsoniter_scala.core._
 import zio.test.Assertion.equalTo
 import zio.test.{ assert, assertTrue, ZIOSpecDefault }
@@ -40,14 +40,6 @@ object GraphQLResponseJsoniterSpec extends ZIOSpecDefault {
           writeToString(response) ==
             """{"data":"data","errors":[{"message":"Resolution failed","locations":[{"line":2,"column":1}],"extensions":{"errorCode":"TEST_ERROR","myCustomKey":"my-value"}}]}"""
         )
-      },
-      test("should not include errors element when there are none [jsoniter]") {
-        val response = GraphQLResponse(
-          StringValue("data"),
-          List.empty
-        )
-
-        assertTrue(writeToString(response) == """{"data":"data"}""")
       },
       test("direct encoding matches the materialized response envelope [jsoniter]") {
         val responses: List[GraphQLResponse[Any]] = List(

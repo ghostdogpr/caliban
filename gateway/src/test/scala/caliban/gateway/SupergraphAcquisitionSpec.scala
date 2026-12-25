@@ -14,8 +14,8 @@ import java.nio.file.{ Files, Path }
 
 object SupergraphAcquisitionSpec extends ZIOSpecDefault {
 
-  private def load(source: Supergraph.Source): URIO[GatewayHttpClient, Exit[SupergraphAcquisitionError, Document]] =
-    acquisitionLoader(source).flatten.exit
+  private def load(source: Supergraph.Source): ZIO[GatewayHttpClient, SupergraphAcquisitionError, Document] =
+    acquisitionLoader(source).flatten
 
   private def staticEndpoint(
     body: String,
@@ -28,10 +28,6 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
 
   private def httpSource(endpoint: URL, configure: RemoteGraphQLConfig.Acquisition => RemoteGraphQLConfig.Acquisition) =
     Supergraph.Source.Http(endpoint, configure(RemoteGraphQLConfig.Acquisition.default))
-
-  // -----------------------------------------------------------------------------------------------
-  // A route that records what it was asked and answers a script, for conditional and redirect tests
-  // -----------------------------------------------------------------------------------------------
 
   private final case class Answer(
     status: Status = Status.Ok,
@@ -118,20 +114,18 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
     suite("local sources")(
       test("parses sdl") {
         for {
-          exit     <- load(Supergraph.sdl(minimalSupergraphSdl).source)
-          document <- ZIO.fromEither(exit.toEither).orDie
+          document <- load(Supergraph.sdl(minimalSupergraphSdl).source)
         } yield assertTrue(queryFields(document) == List("hello"))
       },
       test("returns a parsed document unchanged") {
         for {
           document <- parseSdl(minimalSupergraphSdl)
-          exit     <- load(Supergraph.parsed(document).source)
-        } yield assertTrue(exit == Exit.succeed(document))
+          loaded   <- load(Supergraph.parsed(document).source)
+        } yield assertTrue(loaded == document)
       },
       test("reports unparseable sdl rather than throwing") {
         for {
-          exit  <- load(Supergraph.sdl("type Query {").source)
-          error <- acquisitionFailure(exit)
+          error <- load(Supergraph.sdl("type Query {").source).flip
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.SchemaParsingFailed])
       }
     ),
@@ -155,11 +149,9 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         // Two different failures that would otherwise both surface as "could not load".
         ZIO.scoped {
           for {
-            missing     <- load(Supergraph.Source.File(Path.of("/nonexistent/supergraph.graphql")))
-            unreadable  <- acquisitionFailure(missing)
+            unreadable  <- load(Supergraph.Source.File(Path.of("/nonexistent/supergraph.graphql"))).flip
             path        <- temporaryFile("type Query {")
-            malformed   <- load(Supergraph.Source.File(path))
-            unparseable <- acquisitionFailure(malformed)
+            unparseable <- load(Supergraph.Source.File(path)).flip
           } yield assertTrue(
             unreadable.isInstanceOf[SupergraphAcquisitionError.FileReadFailed],
             unparseable.isInstanceOf[SchemaAcquisitionError.SchemaParsingFailed]
@@ -171,22 +163,20 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
       test("fetches and parses a served supergraph") {
         for {
           endpoint <- staticEndpoint(minimalSupergraphSdl)
-          exit     <- load(httpSource(endpoint, identity))
-          document <- ZIO.fromEither(exit.toEither).orDie
+          document <- load(httpSource(endpoint, identity))
         } yield assertTrue(queryFields(document) == List("hello"))
       },
       test("accepts a response with no media type at all") {
         // Static file servers routinely omit it; refusing would make the common case unusable.
         for {
           endpoint <- staticEndpoint(minimalSupergraphSdl, mediaType = None)
-          exit     <- load(httpSource(endpoint, identity))
+          exit     <- load(httpSource(endpoint, identity)).exit
         } yield assertTrue(exit.isSuccess)
       },
       test("rejects a non-success status") {
         for {
           endpoint <- staticEndpoint("nope", status = Status.InternalServerError)
-          exit     <- load(httpSource(endpoint, identity))
-          error    <- acquisitionFailure(exit)
+          error    <- load(httpSource(endpoint, identity)).flip
         } yield assertTrue(
           error match {
             case SchemaAcquisitionError.UnexpectedResponse(status, _) => status.code == 500
@@ -197,22 +187,19 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
       test("stops reading once the response exceeds the byte limit") {
         for {
           endpoint <- staticEndpoint(minimalSupergraphSdl)
-          exit     <- load(httpSource(endpoint, _.withMaxResponseBytes(16)))
-          error    <- acquisitionFailure(exit)
+          error    <- load(httpSource(endpoint, _.withMaxResponseBytes(16))).flip
         } yield assertTrue(error == SchemaAcquisitionError.ResponseTooLarge(16))
       },
       test("rejects a supergraph nested past the parsing depth") {
         for {
           endpoint <- staticEndpoint(minimalSupergraphSdl)
-          exit     <- load(httpSource(endpoint, _.withMaxParsingDepth(1)))
-          error    <- acquisitionFailure(exit)
+          error    <- load(httpSource(endpoint, _.withMaxParsingDepth(1))).flip
         } yield assertTrue(error == SchemaAcquisitionError.ParsingDepthExceeded(1))
       },
       test("fails on a redirect without a location") {
         for {
           endpoint <- staticEndpoint("", status = Status.Found)
-          exit     <- load(httpSource(endpoint, identity))
-          error    <- acquisitionFailure(exit)
+          error    <- load(httpSource(endpoint, identity)).flip
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.UnexpectedResponse])
       },
       test("resolves relative redirect locations against each request URI") {
@@ -222,7 +209,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
                         Answer.redirect("../supergraph.graphql", None),
                         Answer.sdl()
                       )
-          result   <- load(httpSource(cdn.endpoint.addPath("start"), identity))
+          result   <- load(httpSource(cdn.endpoint.addPath("start"), identity)).exit
           requests <- cdn.requests.get
         } yield assertTrue(
           result.isSuccess,
@@ -235,7 +222,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         def loadThroughTwoRedirects(maxRedirects: Int) =
           for {
             cdn   <- recordingEndpoint(Answer.redirect("next", None), Answer.redirect("last", None), Answer.sdl())
-            exit  <- load(httpSource(cdn.endpoint.addPath("start"), _.withMaxRedirects(maxRedirects)))
+            exit  <- load(httpSource(cdn.endpoint.addPath("start"), _.withMaxRedirects(maxRedirects))).exit
             calls <- cdn.calls
           } yield (exit.isSuccess, calls)
 
@@ -259,7 +246,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
                           else Response(Status.Found, Headers(Header.Custom("Location", "?version=2")), Body.empty)
                         )
                       }
-          result   <- load(httpSource(endpoint.addQueryParam("version", "1"), identity))
+          result   <- load(httpSource(endpoint.addQueryParam("version", "1"), identity)).exit
           sent     <- requests.get
         } yield assertTrue(
           result.isSuccess,
@@ -272,7 +259,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
           cdn     <- recordingEndpoint(
                        Answer.redirect(storage.endpoint.host("localhost").encode.dropWhile(_ != ':').drop(1), None)
                      )
-          result  <- load(httpSource(cdn.endpoint, identity))
+          result  <- load(httpSource(cdn.endpoint, identity)).exit
           calls   <- storage.calls
         } yield assertTrue(result.isSuccess, calls == 1)
       },
@@ -281,15 +268,13 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         for {
           sent  <- Ref.make(Vector.empty[URL])
           http   = scriptedClient(sent, Response.redirect(url"http://cdn.example.com/supergraph"))
-          exit  <- SupergraphAcquisition.make(httpSource(endpoint, identity), http).flatMap(_.exit)
-          error <- acquisitionFailure(exit)
+          error <- SupergraphAcquisition.make(httpSource(endpoint, identity), http).flatten.flip
           urls  <- sent.get
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.UnexpectedResponse], urls == Vector(endpoint))
       },
       test("fails when the endpoint is unreachable") {
         for {
-          exit  <- load(httpSource(unreachableEndpoint, identity))
-          error <- acquisitionFailure(exit)
+          error <- load(httpSource(unreachableEndpoint, identity)).flip
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.RequestFailed])
       },
       test("never leaks the served payload into diagnostics") {
@@ -298,8 +283,8 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         for {
           html    <- staticEndpoint(s"<html>$secret</html>", mediaType = Some("text/html"))
           sdl     <- staticEndpoint(s"type Query { $secret ")
-          first   <- load(httpSource(html, identity)).flatMap(acquisitionFailure(_))
-          second  <- load(httpSource(sdl, identity)).flatMap(acquisitionFailure(_))
+          first   <- load(httpSource(html, identity)).flip
+          second  <- load(httpSource(sdl, identity)).flip
           reported = (first.diagnostics ::: second.diagnostics).mkString("\n")
         } yield assertTrue(
           // A login or error page is the realistic failure, and it must not surface as a parse error.
@@ -309,16 +294,6 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         )
       }
     ),
-
-    // ---------------------------------------------------------------------------------------
-    // Task 8: conditional requests
-    //
-    // Hive's CDN honours `ETag` / `If-None-Match` and answers `304` when the supergraph has not
-    // changed, which is the common case on every poll. This is an optimization, not a correctness
-    // feature: fingerprint dedup in `ReloadableGatewayInterpreterImpl.refresh` already suppresses the
-    // swap. The risk being gated is therefore a silently-never-firing optimization, not a wrong
-    // answer, which is exactly what a green suite hides if it only ever exercises `200`.
-    // ---------------------------------------------------------------------------------------
     suite("conditional requests")(
       test("a first load is unconditional, and stores the tag the response carried") {
         for {
@@ -352,8 +327,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         // hand the caller a supergraph it never received.
         for {
           cdn   <- recordingEndpoint(Answer.notModified)
-          exit  <- load(httpSource(cdn.endpoint, identity))
-          error <- acquisitionFailure(exit)
+          error <- load(httpSource(cdn.endpoint, identity)).flip
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.UnexpectedResponse])
       },
       test("a 304 to an unconditional request after a 200 without ETag is a protocol violation") {
@@ -361,8 +335,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
           cdn    <- recordingEndpoint(Answer.sdl(etag = None), Answer.notModified)
           loader <- acquisitionLoader(httpSource(cdn.endpoint, identity))
           _      <- loader
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error.isInstanceOf[SchemaAcquisitionError.UnexpectedResponse])
       },
       test("a 200 carrying no ETag leaves the next request unconditional") {
@@ -404,9 +377,7 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         } yield assertTrue(first == second)
       },
       test("a 304 through a redirecting chain never contacts the storage host") {
-        // The assertion the whole suite exists for. A direct-route-only gate is passed by an
-        // implementation that follows the redirect first and only then discovers the `304`, which
-        // costs exactly the round trip the conditional request was added to avoid.
+        // Without a redirect, this would also pass for an implementation that contacts the storage host first.
         for {
           storage      <- recordingEndpoint(Answer.sdl(etag = Some("\"storage-object\"")))
           cdn          <- recordingEndpoint(
@@ -425,14 +396,6 @@ object SupergraphAcquisitionSpec extends ZIOSpecDefault {
         )
       }
     ),
-
-    // ---------------------------------------------------------------------------------------
-    // Task 10: Supergraph.hive
-    //
-    // A named constructor over `Source.Http`, so the only thing it can get wrong is the shape of
-    // the request: the artifact path and the header the CDN authenticates with. Both are documented
-    // values that no other test would notice changing.
-    // ---------------------------------------------------------------------------------------
     suite("hive")(
       test("describes the documented CDN artifact url, with the key") {
         // Pins the published defaults without a network call, including the host a caller who

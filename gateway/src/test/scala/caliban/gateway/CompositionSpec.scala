@@ -53,20 +53,19 @@ object CompositionSpec extends ZIOSpecDefault {
        |""".stripMargin
 
   private def compose(inputs: CompositionInput*): Either[List[String], ComposedGraph] =
+    compose(federation = true, inputs: _*)
+
+  private def compose(federation: Boolean, inputs: CompositionInput*): Either[List[String], ComposedGraph] =
     traverseEither(inputs.toList) { input =>
       Parser
         .parseQuery(input.schema)
         .left
         .map(error => List(s"[${input.name}] ${error.getMessage}"))
         .map(input.name -> _)
-    }.flatMap(composeDocuments(_, transformations = inputs.map(input => input.name -> input.transformations).toMap))
+    }.flatMap(composeDocuments(_, federation, inputs.map(input => input.name -> input.transformations).toMap))
 
   private def composeGraphQL(sdl: String): Either[List[String], ComposedGraph] =
-    Parser
-      .parseQuery(sdl)
-      .left
-      .map(error => List(error.getMessage))
-      .flatMap(document => composeDocuments(List("local" -> document), federation = false))
+    compose(federation = false, CompositionInput("local", sdl))
 
   private def directives(value: Option[List[Directive]]): List[(String, Map[String, caliban.InputValue])] =
     value.getOrElse(Nil).map(directive => directive.name -> directive.arguments)
@@ -277,7 +276,6 @@ object CompositionSpec extends ZIOSpecDefault {
         } yield assertTrue(
           response.errors.map(_.msg) == List("Progressive override label resolution failed."),
           cause.exists(_.getMessage == secret),
-          !response.errors.exists(_.msg.contains(secret)),
           sent._1.isEmpty,
           sent._2.isEmpty
         )
@@ -575,8 +573,7 @@ object CompositionSpec extends ZIOSpecDefault {
         )
         val reviewsSchema =
           s"""
-             |extend schema @link(url: "https://specs.apollo.dev/federation/v2.3", import: ["@key", "@external"])
-             |$authoredFederationDirectives
+             |${federationSchemaPreamble("@key", "@external")}
              |type Product @key(fields: "id") { id: ID! @external reviews: [Review!]! }
              |type Review { body: String! }
              |""".stripMargin
@@ -1339,20 +1336,17 @@ object CompositionSpec extends ZIOSpecDefault {
         )
       },
       test("drops applications of directives their subgraph does not define") {
-        val result = for {
-          alpha <- Parser
-                     .parseQuery("""
-                                   |directive @foo(level: Int!) on FIELD_DEFINITION
-                                   |type Query { alpha: String @foo(level: 1) }
-                                   |""".stripMargin)
-                     .left
-                     .map(error => List(error.getMessage))
-          beta  <- Parser
-                     .parseQuery("type Query { other: Other } type Other @foo { x: Int }")
-                     .left
-                     .map(error => List(error.getMessage))
-          graph <- composeDocuments(List("alpha" -> alpha, "beta" -> beta), federation = false)
-        } yield graph
+        val result = compose(
+          federation = false,
+          CompositionInput(
+            "alpha",
+            """
+              |directive @foo(level: Int!) on FIELD_DEFINITION
+              |type Query { alpha: String @foo(level: 1) }
+              |""".stripMargin
+          ),
+          CompositionInput("beta", "type Query { other: Other } type Other @foo { x: Int }")
+        )
 
         assertTrue(
           result.exists(graph => graph.rootType.types.get("Other").exists(tpe => directives(tpe.directives).isEmpty)),
