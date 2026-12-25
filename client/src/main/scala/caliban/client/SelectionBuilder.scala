@@ -381,10 +381,11 @@ object SelectionBuilder {
     override def fromGraphQL(value: __Value): Either[DecodingError, A] =
       value match {
         case __ObjectValue(fields) =>
-          val disambiguated = alias.getOrElse(name) + math.abs(self.hashCode)
+          val key           = alias.getOrElse(name)
+          val disambiguated = key + math.abs(self.hashCode)
           fields
             .find(_._1 == disambiguated)
-            .orElse(fields.find { case (o, _) => alias.contains(o) || name == o })
+            .orElse(fields.find(_._1 == key))
             .toRight(DecodingError(s"Missing field $name"))
             .flatMap(v => builder.fromGraphQL(v._2))
         case _                     => Left(DecodingError(s"Invalid field type $name"))

@@ -24,7 +24,8 @@ trait ScalarDecoder[+A] {
 
 object ScalarDecoder {
   implicit val short: ScalarDecoder[Short]           = {
-    case __NumberValue(value) => Right(value.toShort)
+    case __NumberValue(value) =>
+      Try(value.toShortExact).toEither.left.map(ex => DecodingError(s"Can't build a Short from input $value", Some(ex)))
     case other                => Left(DecodingError(s"Can't build a Short from input $other"))
   }
   implicit val int: ScalarDecoder[Int]               = {

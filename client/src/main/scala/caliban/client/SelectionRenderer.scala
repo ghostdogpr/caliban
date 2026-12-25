@@ -105,11 +105,9 @@ private[client] object SelectionRenderer {
               loop(rest, state1, names + resolved)
             case (fs: Selection.FragmentSpread) :: rest =>
               if (!first) writer.append(' ')
-
-              val withFragment = state0.copy(fragments = state0.fragments + fs)
               loop(
                 rest,
-                fragmentSpreadInlineRenderer.unsafeRender(fs, withFragment, writer, options),
+                fragmentSpreadInlineRenderer.unsafeRender(fs, state0, writer, options),
                 names
               )
             case (is: Selection.InlineFragment) :: rest =>
@@ -207,11 +205,14 @@ private[client] object SelectionRenderer {
         writer: StringBuilder,
         options: Options
       ): State = {
+        val definition = a.copy(directives = Nil)
         writer.append("...")
-        if (a.name.isDefined) writer.append(a.name.get)
-        else writer.append('f').append(math.abs(a.code))
-
-        state
+        writer.append(definition.name.getOrElse("f" + math.abs(definition.code)))
+        val state1     = state.copy(fragments = state.fragments + definition)
+        if (a.directives.nonEmpty) {
+          writer.append(' ')
+          directivesRenderer.unsafeRender(a.directives, state1, writer, options)
+        } else state1
       }
     }
 
