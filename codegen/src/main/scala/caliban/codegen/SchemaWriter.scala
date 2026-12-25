@@ -207,7 +207,7 @@ object SchemaWriter {
     def writeUnionSealedTraitWithAbstractEffect(union: UnionTypeDefinition): String =
       s"""${writeTypeAnnotations(
           union
-        )}sealed trait ${union.name}[F[_]] extends scala.Product with scala.Serializable$derivesSchema"""
+        )}sealed trait ${union.name}[$effect[_]] extends scala.Product with scala.Serializable$derivesSchema"""
     def writeUnionSealedTrait(union: UnionTypeDefinition): String                   =
       s"""${writeTypeAnnotations(
           union
@@ -320,9 +320,6 @@ object SchemaWriter {
     def argsName(field: FieldDefinition, od: TypeDefinition): String =
       s"${od.name.capitalize}${field.name.capitalize}Args"
 
-    def escapeDoubleQuotes(input: String): String =
-      input.replace("\"", "\\\"")
-
     def writeTypeAnnotations(definition: TypeDefinition): String =
       writeDescriptionAndDeprecation(definition.description, definition.directives)
 
@@ -338,26 +335,11 @@ object SchemaWriter {
     def writeDescriptionAndDeprecation(description: Option[String], directives: List[Directive]): String =
       s"${writeDescription(description)} ${writeDeprecation(directives)}"
 
-    def escapeAndWrap(value: String, annotation: String): String = {
-      val escapedValue = escapeDoubleQuotes(value)
-      if (escapedValue.contains("\n")) {
-        s"""@$annotation(\"\"\"$escapedValue\"\"\")
-           |""".stripMargin
-      } else {
-        s"""@$annotation("$escapedValue")
-           |""".stripMargin
-      }
-    }
-
     def writeDeprecation(directives: List[Directive]): String =
-      Directives.deprecationReason(directives).fold("") { d =>
-        escapeAndWrap(d, "GQLDeprecated")
-      }
+      Directives.deprecationReason(directives).fold("")(d => s"@GQLDeprecated(${stringLiteral(d)})\n")
 
     def writeDescription(description: Option[String]): String =
-      description.fold("") { d =>
-        escapeAndWrap(d, "GQLDescription")
-      }
+      description.fold("")(d => s"@GQLDescription(${stringLiteral(d)})\n")
 
     def writeType(t: Type): String = {
       def write(name: String): String = scalarMappings
@@ -410,28 +392,16 @@ object SchemaWriter {
     }
 
     val newTypeClasses = {
-      case class FieldAndDirective(fieldName: String, fieldType: Type, directive: Directive)
-      val fromObjects                             =
-        schema.objectTypeDefinitions.flatMap {
-          _.fields.collect {
-            case f if f.directives.exists(_.name == NewtypeDirective)                => // FIELD DEFINITION
-              List(FieldAndDirective(f.name, f.ofType, f.directives.filter(_.name == NewtypeDirective).head))
-            case f if f.args.exists(_.directives.exists(_.name == NewtypeDirective)) => // ARGUMENT DEFINITION
-              f.args.collect {
-                case a if a.directives.exists(_.name == NewtypeDirective) =>
-                  FieldAndDirective(a.name, a.ofType, a.directives.filter(_.name == NewtypeDirective).head)
-              }
-          }
-        }.flatten
-      val fromInputTypes: List[FieldAndDirective] =
-        schema.inputObjectTypeDefinitions.flatMap {
-          _.fields.collect {
-            case f if f.directives.exists(_.name == NewtypeDirective) =>
-              FieldAndDirective(f.name, f.ofType, f.directives.filter(_.name == NewtypeDirective).head)
-          }
-        }
+      case class FieldAndDirective(fieldType: Type, directive: Directive)
+      val fromObjects    =
+        schema.objectTypeDefinitions
+          .flatMap(_.fields.flatMap(f => (f.ofType, f.directives) :: f.args.map(a => (a.ofType, a.directives))))
+      val fromInputTypes =
+        schema.inputObjectTypeDefinitions.flatMap(_.fields.map(f => (f.ofType, f.directives)))
 
-      val newtypeClasses = (fromObjects ++ fromInputTypes)
+      val newtypeClasses = (fromObjects ++ fromInputTypes).flatMap { case (fieldType, directives) =>
+        directives.find(_.name == NewtypeDirective).map(FieldAndDirective(fieldType, _))
+      }
         .groupBy(_.directive.arguments("name").toInputString)
         .map(_._2.head)
         .toList
@@ -463,14 +433,14 @@ object SchemaWriter {
           schema
             .interfaceTypeDefinition(name)
             .map(interface =>
-              if (isAbstractEffectful(interface)) s"$name[F]"
+              if (isAbstractEffectful(interface)) s"$name[$effect]"
               else name
             )
         }
 
         val partOfUnionTypes = unionTypes.collect {
           case (u, members) if members.exists(_.name == obj.name) =>
-            if (members.exists(isAbstractEffectful)) s"${u.name}[F]" else u.name
+            if (members.exists(isAbstractEffectful)) s"${u.name}[$effect]" else u.name
         }
         writeObject(obj, extend = extendsInterfaces ++ partOfUnionTypes)
       }

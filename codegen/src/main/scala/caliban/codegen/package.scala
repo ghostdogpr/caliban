@@ -71,4 +71,12 @@ package object codegen {
     else if (reservedKeywords.contains(name) || name.endsWith("_")) s"`$name`"
     else if (caseClassReservedFields.contains(name)) s"${name}_"
     else name
+
+  private[codegen] def stringLiteral(value: String): String =
+    if (value.contains("\n") && !value.contains(tripleQuotes) && !value.contains("\\u"))
+      s"$tripleQuotes$value$tripleQuotes"
+    else {
+      val content = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+      s"$doubleQuotes$content$doubleQuotes"
+    }
 }
