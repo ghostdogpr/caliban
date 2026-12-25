@@ -6,6 +6,7 @@ import caliban.Value._
 import caliban.introspection.adt._
 import caliban.introspection.adt.__TypeKind._
 import caliban.parsing.Parser
+import caliban.validation.Validator.failValidation
 import caliban.{ InputValue, Value }
 
 private object ValueValidator {
@@ -34,13 +35,6 @@ private object ValueValidator {
           )
         }
     }
-
-  def validateInputTypes(
-    inputValue: __InputValue,
-    argValue: InputValue,
-    context: Context,
-    errorContext: => String
-  ): Either[ValidationError, Unit] = validateType(inputValue._type, argValue, context, errorContext)
 
   def validateType(
     inputType: __Type,
@@ -177,8 +171,5 @@ private object ValueValidator {
       // We can't really validate custom scalars here (since we can't summon a correct ArgBuilder instance), so just pass them along
       case _         => unit
     }
-
-  def failValidation[T](msg: String, explanatoryText: String): Either[ValidationError, T] =
-    Left(ValidationError(msg, explanatoryText))
 
 }

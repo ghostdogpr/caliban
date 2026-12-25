@@ -95,14 +95,7 @@ object WebSocketInterpreter {
     path: List[String]
   ) extends WebSocketInterpreter[R, E] {
     val endpoint: PublicEndpoint[(ServerRequest, String), TapirResponse, (String, CalibanPipe), ZioWebSockets] =
-      if (path.nonEmpty) {
-        val p: List[EndpointInput[Unit]]   = path.map(stringToPath)
-        val fixedPath: EndpointInput[Unit] = p.tail.foldLeft(p.head)(_ / _)
-
-        interpreter.endpoint.prependIn(fixedPath)
-      } else {
-        interpreter.endpoint
-      }
+      pathPrefix(path).fold(interpreter.endpoint)(interpreter.endpoint.prependIn(_))
 
     def makeProtocol(
       serverRequest: ServerRequest,

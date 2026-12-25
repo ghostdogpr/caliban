@@ -13,6 +13,7 @@ import caliban.rendering.DocumentRenderer
 import caliban.schema.{ RootType, Types }
 import caliban.validation.Utils.isObjectType
 import caliban.validation.ValidationOps._
+import caliban.validation.Validator.failValidation
 
 private[caliban] object SchemaValidator {
 
@@ -577,8 +578,5 @@ private[caliban] object SchemaValidator {
       s"$errorContext can't start with '__'",
       """Names cannot begin with the characters "__" (two underscores)"""
     )
-
-  private def failValidation(msg: String, explanatoryText: String): Either[ValidationError, Nothing] =
-    Left(ValidationError(msg, explanatoryText))
 
 }

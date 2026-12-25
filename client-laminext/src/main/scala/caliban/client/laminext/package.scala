@@ -67,13 +67,8 @@ package object laminext {
       ws: WebSocket[GraphQLWSResponse, GraphQLWSRequest],
       useVariables: Boolean = false,
       queryName: Option[String] = None
-    )(implicit ev1: IsOperation[Origin], ev2: Origin <:< RootSubscription): Subscription[A] = {
-      val subscription = toSubscriptionWith(ws, useVariables, queryName)((res, _, _) => res)
-      new Subscription[A] {
-        def received: EventStream[Either[CalibanClientError, A]] = subscription.received
-        def unsubscribe(): Unit                                  = subscription.unsubscribe()
-      }
-    }
+    )(implicit ev1: IsOperation[Origin], ev2: Origin <:< RootSubscription): Subscription[A] =
+      toSubscriptionWith(ws, useVariables, queryName)((res, _, _) => res)
 
     def toSubscriptionWith[B](
       ws: WebSocket[GraphQLWSResponse, GraphQLWSRequest],

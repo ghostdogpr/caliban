@@ -4,13 +4,13 @@ import caliban.Value._
 import caliban._
 import caliban.introspection.adt.__Type
 import caliban.schema.Types.makeScalar
-import caliban.schema.{ ArgBuilder, Schema, Step }
+import caliban.schema.{ ArgBuilder, PureStep, Schema, Step }
 import io.circe._
 
 object json {
   implicit val jsonSchema: Schema[Any, Json] = new Schema[Any, Json] {
     override def toType(isInput: Boolean, isSubscription: Boolean): __Type = makeScalar("Json")
-    override def resolve(value: Json): Step[Any]                           = Step.fromEither(responseValueDecoder.decodeJson(value))
+    override def resolve(value: Json): Step[Any]                           = PureStep(jsonToResponseValue(value))
   }
 
   implicit val jsonArgBuilder: ArgBuilder[Json] = (input: InputValue) => Right(inputValueEncoder(input))
@@ -49,9 +49,6 @@ object json {
   private def objToResponseValue(obj: JsonObject) = ResponseValue.ObjectValue(obj.toList.map { case (k, v) =>
     k -> jsonToResponseValue(v)
   })
-
-  private val responseValueDecoder: Decoder[ResponseValue] =
-    Decoder.instance(hcursor => Right(jsonToResponseValue(hcursor.value)))
 }
 
 /**

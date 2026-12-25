@@ -136,11 +136,9 @@ object NestedZQueryBenchmarkSchema {
     }
   }""".stripMargin
 
-  val deepWithArgs100Elements: DeepWithArgsRoot  = generateDeepWithArgs(100)
-  val deepWithArgs1000Elements: DeepWithArgsRoot = generateDeepWithArgs(1000)
+  val deepWithArgs100Elements: DeepWithArgsRoot = generateDeepWithArgs(100)
 
-  val deepArgs100Elements: Map[String, InputValue]  = generateDeepArgs(100)
-  val deepArgs1000Elements: Map[String, InputValue] = generateDeepArgs(1000)
+  val deepArgs100Elements: Map[String, InputValue] = generateDeepArgs(100)
 
   val deepWithArgsQuery: String =
     """query IntrospectionQuery($args: DeepArgsInput!) {

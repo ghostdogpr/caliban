@@ -22,7 +22,7 @@ trait GraphQLInterpreter[-R, +E] { self =>
   /**
    * Parses, validates and finally runs the provided request against this interpreter.
    * @param request a GraphQL request
-   * @return an effect that either fails with an `E` or succeeds with a [[ResponseValue]]
+   * @return an effect that succeeds with a [[GraphQLResponse]] containing the data and any errors
    */
   def executeRequest(request: GraphQLRequest)(implicit trace: Trace): URIO[R, GraphQLResponse[E]]
 
@@ -32,7 +32,7 @@ trait GraphQLInterpreter[-R, +E] { self =>
    * @param operationName the operation to run in case the query contains multiple operations
    * @param variables a map of variables
    * @param extensions a map of extensions
-   * @return an effect that either fails with an `E` or succeeds with a [[ResponseValue]]
+   * @return an effect that succeeds with a [[GraphQLResponse]] containing the data and any errors
    */
   def execute(
     query: String,

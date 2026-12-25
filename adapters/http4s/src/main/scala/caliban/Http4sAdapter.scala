@@ -200,7 +200,6 @@ object Http4sAdapter {
             interop.toEffect(
               e.logic(zioMonadError)(u)(req)
                 .map(_.map { case (protocol, zioPipe) =>
-                  import zio.stream.interop.fs2z._
                   (
                     protocol,
                     fs2InputStream =>

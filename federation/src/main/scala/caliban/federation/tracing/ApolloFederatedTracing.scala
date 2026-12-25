@@ -75,7 +75,7 @@ object ApolloFederatedTracing {
                 startTime = Some(toTimestamp(start)),
                 endTime = Some(toTimestamp(end)),
                 durationNs = endNano - startNano,
-                root = Some(tracing.root.reduce())
+                root = Some(tracing.root.reduce)
               )
 
               result.copy(
@@ -155,8 +155,7 @@ object ApolloFederatedTracing {
   private final case class Tracing(root: NodeTrie, startTime: Long = 0)
   private final case class NodeTrie(node: Option[Node], children: Map[PathValue, NodeTrie]) {
     def insert(path: VPath, node: Node): NodeTrie = NodeTrie.loopInsert(this, path, node, path.length - 1)
-    def reduce(initial: Node = Node()): Node      =
-      node.getOrElse(initial).copy(child = children.values.map(_.reduce(Node())).toList)
+    def reduce: Node                              = node.getOrElse(Node()).copy(child = children.values.map(_.reduce).toList)
   }
 
   private object NodeTrie {

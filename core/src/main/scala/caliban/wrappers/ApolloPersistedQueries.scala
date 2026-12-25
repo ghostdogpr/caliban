@@ -73,9 +73,8 @@ object ApolloPersistedQueries {
     }
 
   /**
-   * If the query is using the persisted query protocol then this wrapper will set the inner `Option[Document]` of the `Promise` to
-   * be a `(_, Some(Document))` where the document is the persisted query document. If the query isn't yet cached this will set the
-   * value to `(_, None)` which will then get passed to the parsing wrapper where it will populate the cache with the validated query document
+   * If the query is using the persisted query protocol, this wrapper stores the hash in `docVar` along with the persisted
+   * document, or `None` if the query isn't cached yet. In that case, the validation wrapper adds the document to the cache.
    */
   private def overallWrapper(
     store: ApolloPersistence,

@@ -15,7 +15,7 @@ object Main extends ZIOAppDefault {
         .runServer(Port, "/graphql")
     }
 
-  private[benchmark] val subgraphs: ::[Subgraph[Any]] = {
+  private val subgraphs: ::[Subgraph[Any]] = {
     val config                            = RemoteGraphQLConfig.default.withExecution(_.forwardIncomingHeaders("Authorization"))
     def subgraph(name: String, port: Int) = Subgraph.federation(name, url"http://127.0.0.1/graphql".port(port), config)
     ::(

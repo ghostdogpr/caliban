@@ -17,6 +17,6 @@ The [examples](https://github.com/ghostdogpr/caliban/tree/series/3.x/examples/) 
 - [Schema Stitching usage](https://github.com/ghostdogpr/caliban/tree/series/3.x/examples/src/main/scala/example/stitching)
 
 #### Available only with cats-effect 2.x
-- [Interop with Monix](https://github.com/ghostdogpr/caliban/tree/series/3.x/examples/src/main/scala/example/interop/monix)
+- [Interop with Monix](interop.md#monix-only-with-cats-effect-2-x)
 
 You may also check out [the repository](https://github.com/ghostdogpr/caliban-blog-series) accompanying my [blog series](https://medium.com/@ghostdogpr/graphql-in-scala-with-caliban-part-1-8ceb6099c3c2) on Caliban.

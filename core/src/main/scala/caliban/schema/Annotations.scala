@@ -1,8 +1,5 @@
 package caliban.schema
 
-import caliban.{ InputValue, Value }
-import caliban.parsing.adt.{ Directive, Directives }
-
 import scala.annotation.StaticAnnotation
 
 object Annotations extends AnnotationsVersionSpecific {

@@ -150,10 +150,11 @@ object TapirAdapter {
         mediaType,
         status,
         headers,
-        encodeSingleResponse(
-          response,
-          keepDataOnErrors = httpStatus.keepDataOnErrors,
-          excludeExtensions = cacheDirective.map(_ => Set(Caching.DirectiveName))
+        Left(
+          response.toResponseValue(
+            keepDataOnErrors = httpStatus.keepDataOnErrors,
+            excludeExtensions = cacheDirective.map(_ => Set(Caching.DirectiveName))
+          )
         )
       )
 
@@ -195,11 +196,8 @@ object TapirAdapter {
   )(implicit streamConstructor: StreamConstructor[BS]): CalibanBody[BS] = {
     import HttpUtils.DeferMultipart._
 
-    // Write the delimiter that ends a part in the same chunk as the part, rather than
-    // interspersing the whole boundary as a separator (emitted only when the NEXT part is
-    // produced, so the initial `@defer` payload would stay unreadable until the first
-    // deferred payload resolves). For any non-empty stream the bytes on the wire are the
-    // same as with `intersperse`, and the body still closes on completion.
+    // Send the delimiter with the part it ends: a multipart parser cannot surface a part before its
+    // delimiter, so the initial payload would otherwise wait for the first deferred one.
     Right(
       streamConstructor(
         (ZStream.succeed(PartDelimiter) ++
@@ -221,13 +219,6 @@ object TapirAdapter {
     )
     Right(streamConstructor(ZioServerSentEvents.serialiseSSEToBytes(response)))
   }
-
-  private def encodeSingleResponse[E](
-    response: GraphQLResponse[E],
-    keepDataOnErrors: Boolean,
-    excludeExtensions: Option[Set[String]]
-  ) =
-    Left(response.toResponseValue(keepDataOnErrors, excludeExtensions))
 
   private val rightUnit: Right[Nothing, Unit] = Right(())
 
@@ -264,6 +255,9 @@ object TapirAdapter {
     override def flatten[T](ffa: RIO[R, RIO[R, T]]): RIO[R, T]                                                       = ffa.flatten
     override def ensure[T](f: RIO[R, T], e: => RIO[R, Unit]): RIO[R, T]                                              = f.ensuring(e.ignore)
   }
+
+  private[tapir] def pathPrefix(path: List[String]): Option[EndpointInput[Unit]] =
+    path.map(stringToPath(_): EndpointInput[Unit]).reduceOption(_ / _)
 
   def isFtv1Header(r: Header): Boolean =
     r.is(GraphQLRequest.`apollo-federation-include-trace`) && r.value == GraphQLRequest.ftv1

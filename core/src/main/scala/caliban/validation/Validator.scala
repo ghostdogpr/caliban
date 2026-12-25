@@ -688,7 +688,7 @@ object Validator {
         }
       case _                                                                           => unit
     }
-  } *> ValueValidator.validateInputTypes(inputValue, argValue, context, errorContext)
+  } *> ValueValidator.validateType(inputValue._type, argValue, context, errorContext)
 
   private[validation] def validateOneOfInputValue(
     inputValue: InputValue.ObjectValue,

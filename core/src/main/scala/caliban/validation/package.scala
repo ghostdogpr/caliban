@@ -1,6 +1,5 @@
 package caliban
 
-import caliban.Scala3Annotations.threadUnsafe
 import caliban.parsing.adt.Definition.ExecutableDefinition.{ FragmentDefinition, OperationDefinition }
 import caliban.introspection.adt.{ __Field, __Type }
 import caliban.parsing.SourceMapper
@@ -13,10 +12,7 @@ package object validation {
     parentType: __Type,
     selection: Field,
     fieldDef: __Field
-  ) {
-    @transient @threadUnsafe
-    final override lazy val hashCode: Int = Hash.caseClassHash(this)
-  }
+  )
 
   case class Context(
     document: Document,

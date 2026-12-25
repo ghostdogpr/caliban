@@ -35,7 +35,6 @@ object VariablesCoercer {
     skipValidation: Boolean,
     operationName: Option[String]
   ): Either[ValidationError, Map[String, InputValue]] = {
-    // Scala 2's compiler loves inferring `ZPure.succeed` as ZPure[Nothing, Nothing, Any, R, E, A] so we help it out
     type F[+A] = Either[ValidationError, A]
 
     // Only coerce variables for the operation being executed, not all operations in the document.
@@ -154,7 +153,10 @@ object VariablesCoercer {
     value: InputValue,
     typ: __Type,
     context: => String // Careful not to materialize unless we need to fail!
-  ): Either[ValidationError, InputValue] =
+  ): Either[ValidationError, InputValue] = {
+    def cannotCoerce(typeName: String) =
+      failValidation(s"$context with value $value cannot be coerced into $typeName.", coercionDescription)
+
     typ.kind match {
       case __TypeKind.NON_NULL                     =>
         value match {
@@ -207,73 +209,46 @@ object VariablesCoercer {
       case __TypeKind.ENUM =>
         value match {
           case StringValue(value) => Right(Value.EnumValue(value))
-          case v                  =>
-            failValidation(
-              s"$context with value $v cannot be coerced into ${typ.toType()}.",
-              coercionDescription
-            )
+          case _                  => cannotCoerce(typ.toType().toString)
         }
 
       case __TypeKind.SCALAR if typ.name.contains("String") =>
         value match {
           case v: StringValue => Right(v)
-          case v              =>
-            failValidation(
-              s"$context with value $v cannot be coerced into String.",
-              coercionDescription
-            )
+          case _              => cannotCoerce("String")
         }
 
       case __TypeKind.SCALAR if typ.name.contains("ID") =>
         value match {
           case v: StringValue => Right(v)
           case v: IntValue    => Right(StringValue(v.toBigInt.toString))
-          case v              =>
-            failValidation(
-              s"$context with value $v cannot be coerced into ID.",
-              coercionDescription
-            )
+          case _              => cannotCoerce("ID")
         }
 
       case __TypeKind.SCALAR if typ.name.contains("Boolean") =>
         value match {
           case v: BooleanValue => Right(v)
-          case v               =>
-            failValidation(
-              s"$context with value $v cannot be coerced into Boolean.",
-              coercionDescription
-            )
+          case _               => cannotCoerce("Boolean")
         }
 
       case __TypeKind.SCALAR if typ.name.contains("Int") =>
         value match {
-          case v: IntValue.IntNumber    => Right(v)
-          case v: IntValue.LongNumber   => Right(v)
-          case v: IntValue.BigIntNumber => Right(v)
-          case v                        =>
-            failValidation(
-              s"$context with value $v cannot be coerced into Int.",
-              coercionDescription
-            )
+          case v: IntValue => Right(v)
+          case _           => cannotCoerce("Int")
         }
 
       case __TypeKind.SCALAR if typ.name.contains("Float") =>
         value match {
-          case v: FloatValue.FloatNumber      => Right(v)
-          case v: FloatValue.DoubleNumber     => Right(v)
-          case v: FloatValue.BigDecimalNumber => Right(v)
-          case v: IntValue.IntNumber          => Right(Value.FloatValue(v.value.toDouble))
-          case v: IntValue.LongNumber         => Right(Value.FloatValue(v.value.toDouble))
-          case v: IntValue.BigIntNumber       => Right(Value.FloatValue(BigDecimal(v.value)))
-          case v                              =>
-            failValidation(
-              s"$context with value $v cannot be coerced into Float.",
-              coercionDescription
-            )
+          case v: FloatValue            => Right(v)
+          case v: IntValue.IntNumber    => Right(Value.FloatValue(v.value.toDouble))
+          case v: IntValue.LongNumber   => Right(Value.FloatValue(v.value.toDouble))
+          case v: IntValue.BigIntNumber => Right(Value.FloatValue(BigDecimal(v.value)))
+          case _                        => cannotCoerce("Float")
         }
       case _                                               =>
         Right(value)
     }
+  }
 
   private val emptyObjectValue: Either[ValidationError, InputValue.ObjectValue] =
     Right(InputValue.ObjectValue(Map.empty))

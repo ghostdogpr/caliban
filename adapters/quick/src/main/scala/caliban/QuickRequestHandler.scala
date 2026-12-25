@@ -271,12 +271,8 @@ final private class QuickRequestHandler[R](
     val header    = PartHeader.getBytes(UTF_8)
     val close     = CloseDelimiter.getBytes(UTF_8)
 
-    // Write the delimiter that ends a part in the same chunk as the part. With `intersperse`
-    // the whole boundary is a separator, emitted only when the NEXT part is pulled, and a
-    // multipart parser cannot surface a part before its delimiter: the initial `@defer`
-    // payload would stay unreadable until the first deferred payload resolves. For any
-    // non-empty stream the bytes on the wire are the same as with `intersperse`, and the
-    // body still closes on completion.
+    // Send the delimiter with the part it ends: a multipart parser cannot surface a part before its
+    // delimiter, so the initial payload would otherwise wait for the first deferred one.
     (ZStream.succeed(delimiter) ++
       responses
         .map(encodeWithinLimit)

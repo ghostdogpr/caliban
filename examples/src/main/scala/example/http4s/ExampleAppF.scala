@@ -3,14 +3,12 @@ package example.http4s
 import caliban.interop.cats.implicits._
 import caliban.interop.tapir.{ HttpInterpreter, WebSocketInterpreter }
 import caliban.{ CalibanError, Http4sAdapter }
-import cats.data.Kleisli
 import cats.effect.std.Dispatcher
 import cats.effect.{ ExitCode, IO, IOApp }
 import com.comcast.ip4s._
 import example.ExampleData.sampleCharacters
 import example.{ ExampleApi, ExampleService }
 import fs2.io.net.Network
-import org.http4s.StaticFile
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits._
 import org.http4s.server.Router

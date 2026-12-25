@@ -333,9 +333,6 @@ object Protocol {
 
   private trait ResponseHandler {
     self =>
-    def toResponse[E](id: String, fieldName: String, r: ResponseValue, errors: List[E]): GraphQLWSOutput =
-      toResponse(id, GraphQLResponse(ObjectValue(List(fieldName -> r)), errors))
-
     def toResponse[E](id: String, r: GraphQLResponse[E]): GraphQLWSOutput
 
     def complete(id: String): GraphQLWSOutput

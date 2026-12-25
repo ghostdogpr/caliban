@@ -21,7 +21,7 @@ private[planning] object FetchGraphOptimizer {
     fetches: List[EntityFetch],
     needPrerequisites: Set[FetchId]
   ): Optimized = {
-    val merged = mergeEquivalentFetches(addFetchDependencies(fetches, roots, needPrerequisites))
+    val merged = merge(addFetchDependencies(fetches, roots, needPrerequisites), Map.empty)._1
     if (!merged.exists(_.pathConditions.nonEmpty)) Optimized(merged, None)
     else {
       // Before the payloads are split, so that merges follow the dependencies and deliveries of every payload.
@@ -136,8 +136,6 @@ private[planning] object FetchGraphOptimizer {
         }
       }
     }
-
-  private def mergeEquivalentFetches(fetches: List[EntityFetch]): List[EntityFetch] = merge(fetches, Map.empty)._1
 
   /**
    * Merges the fetches equal but for their ids and fields, and returns the fetch each merged one went into, added to

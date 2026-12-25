@@ -40,20 +40,11 @@ object Directives {
     directives.exists(_.name == NewtypeDirective)
 
   def newTypeName(directives: List[Directive]): Option[String] =
-    findDirective(directives, NewtypeDirective, "name")
+    directives.collectFirst {
+      case d if d.name == NewtypeDirective => d.arguments.get("name").collect { case Value.StringValue(name) => name }
+    }.flatten
 
   def isOneOf(directives: List[Directive]): Boolean =
     directives.exists(_.name == OneOf)
-
-  private def findDirective(directives: List[Directive], name: String, argument: String): Option[String] =
-    directives.collectFirst {
-      case f if f.name == name =>
-        f.arguments
-          .get(argument)
-          .flatMap(_ match {
-            case Value.StringValue(value) => Some(value)
-            case _                        => None
-          })
-    }.flatten
 
 }

@@ -14,11 +14,8 @@ import scala.util.control.NoStackTrace
  *
  *  https://github.com/plokhotnyuk/jsoniter-scala/blob/master/jsoniter-scala-circe/shared/src/main/scala/io/circe/JsoniterScalaCodec.scala
  *
- *  NOTE: The encoders / decoders rely on a stack-recursive implementation. To prevent stack-overflow errors,
- *  the maximum recursion depth is limited to 512. For most use cases, this should be far more than enough.
- *
- *  If your schema allows for infinite recursion and it's not possible to limit the max depth below 512 (using the
- *  `maxDepth` wrapper), prefer using one of the other codecs
+ *  NOTE: The encoders / decoders rely on a stack-recursive implementation. A value nested deeply enough to overflow
+ *  the stack fails with a "depth limit exceeded" error.
  */
 private[caliban] object ValueJsoniter {
   implicit val stringListCodec: JsonValueCodec[Map[String, List[String]]] = JsonCodecMaker.make
@@ -28,7 +25,6 @@ private[caliban] object ValueJsoniter {
   private val emptyResponseList   = ResponseValue.ListValue(Nil)
   private val emptyResponseObject = ResponseValue.ObjectValue(Nil)
 
-  // NOTE: We don't encode input values as JSON objects, but we need to have this logic so that we can create the codec
   private def encodeInputValue(x: InputValue, out: JsonWriter): Unit = x match {
     case v: StringValue                 => out.writeVal(v.value)
     case v: BooleanValue                => out.writeVal(v.value)

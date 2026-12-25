@@ -8,11 +8,7 @@ import zio.Chunk
 import scala.collection.compat._
 
 object Utils {
-  def isObjectType(t: __Type): Boolean =
-    t.kind match {
-      case OBJECT => true
-      case _      => false
-    }
+  def isObjectType(t: __Type): Boolean = t.kind == OBJECT
 
   @deprecated("Kept for bin-compatibility only", "3.1.6")
   def isConcrete(t: __Type): Boolean =
@@ -20,28 +16,16 @@ object Utils {
 
   def isLeafType(t: __Type): Boolean = isEnum(t) || isScalar(t)
 
-  def isEnum(t: __Type): Boolean = t.kind match {
-    case ENUM => true
-    case _    => false
-  }
+  def isEnum(t: __Type): Boolean = t.kind == ENUM
 
   def isComposite(t: __Type): Boolean =
     isObjectType(t) || isInterface(t) || isUnion(t)
 
-  def isInterface(t: __Type): Boolean = t.kind match {
-    case INTERFACE => true
-    case _         => false
-  }
+  def isInterface(t: __Type): Boolean = t.kind == INTERFACE
 
-  def isUnion(t: __Type): Boolean = t.kind match {
-    case UNION => true
-    case _     => false
-  }
+  def isUnion(t: __Type): Boolean = t.kind == UNION
 
-  def isScalar(t: __Type): Boolean = t.kind match {
-    case SCALAR => true
-    case _      => false
-  }
+  def isScalar(t: __Type): Boolean = t.kind == SCALAR
 
   @deprecated("Kept for bin-compatibility only", "3.1.6")
   def isAbstract(t: __Type): Boolean =

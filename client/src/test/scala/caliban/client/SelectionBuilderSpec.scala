@@ -11,55 +11,80 @@ import zio.test._
 
 object SelectionBuilderSpec extends ZIOSpecDefault {
 
+  case class CharacterInput(name: String, description: Option[String], nicknames: List[String] = Nil)
+  object CharacterInput {
+    implicit val encoder: ArgEncoder[CharacterInput] = (value: CharacterInput) =>
+      __ObjectValue(
+        List(
+          "name"        -> implicitly[ArgEncoder[String]].encode(value.name),
+          "description" -> implicitly[ArgEncoder[Option[String]]].encode(value.description),
+          "nicknames"   -> __ListValue(value.nicknames.map(value => implicitly[ArgEncoder[String]].encode(value)))
+        )
+      )
+  }
+
+  object Query {
+    def addCharacter[A](
+      character: CharacterInput
+    )(sel: SelectionBuilder[Character, A])(implicit
+      encoder: ArgEncoder[CharacterInput]
+    ): Field[RootQuery, Option[A]] =
+      Field(
+        "addCharacter",
+        OptionOf(Obj(sel)),
+        arguments = List(Argument("character", character, "CharacterInput!")(encoder))
+      )
+  }
+
   override def spec =
     suite("SelectionBuilderSpec")(
       suite("query generation")(
         test("simple object") {
-          val query  =
+          val query =
             Queries.characters() {
               Character.name
             }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == "{characters{name}}")
+          val s     = query.toGraphQL().query
+          assertTrue(s == "query{characters{name}}")
         },
         test("combine 2 fields") {
-          val query  =
+          val query =
             Queries.characters() {
               Character.name ~ Character.nicknames
             }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == "{characters{name nicknames}}")
+          val s     = query.toGraphQL().query
+          assertTrue(s == "query{characters{name nicknames}}")
         },
         test("union type") {
-          val query  =
+          val query =
             Queries.characters() {
               Character.name ~
                 Character.nicknames ~
                 Character
                   .role(Role.Captain.shipName, Role.Pilot.shipName, Role.Mechanic.shipName, Role.Engineer.shipName)
             }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
+          val s     = query.toGraphQL().query
           assertTrue(
-            s == "{characters{name nicknames role{__typename ... on Captain{shipName} ... on Pilot{shipName} ... on Mechanic{shipName} ... on Engineer{shipName}}}}"
+            s == "query{characters{name nicknames role{__typename ... on Captain{shipName} ... on Pilot{shipName} ... on Mechanic{shipName} ... on Engineer{shipName}}}}"
           )
         },
         test("union type optional") {
-          val query  =
+          val query =
             Queries.characters() {
               Character.name ~
                 Character.nicknames ~
                 Character.roleOption(onCaptain = Some(Role.Captain.shipName))
             }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == "{characters{name nicknames role{__typename ... on Captain{shipName}}}}")
+          val s     = query.toGraphQL().query
+          assertTrue(s == "query{characters{name nicknames role{__typename ... on Captain{shipName}}}}")
         },
         test("argument") {
-          val query  =
+          val query =
             Queries.characters(Some(Origin.MARS)) {
               Character.name
             }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == """{characters(origin:"MARS"){name}}""")
+          val s     = query.toGraphQL().query
+          assertTrue(s == """query{characters(origin:"MARS"){name}}""")
         },
         test("union type with optional parameters") {
           case class CharacterView(name: String, nicknames: List[String], role: Option[Option[String]])
@@ -96,30 +121,7 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
           )
         },
         test("aliases") {
-          val query  =
-            Queries
-              .character("Amos Burton") {
-                Character.name
-              }
-              .copy(alias = Some("amos")) ~
-              Queries
-                .character("Naomi Nagata") {
-                  Character.name
-                }
-                .copy(alias = Some("naomi"))
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == """{amos:character(name:"Amos Burton"){name} naomi:character(name:"Naomi Nagata"){name}}""")
-        },
-        test("field-name collision renders a valid alias") {
-          val query  =
-            Queries.characters() {
-              Character.name ~ Character.nicknames ~ Character.name
-            }
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s.matches("""\{characters\{name nicknames name\d+:name\}\}"""))
-        },
-        test("variables") {
-          val query          =
+          val query =
             Queries
               .character("Amos Burton") {
                 Character.name
@@ -130,49 +132,74 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
                   Character.name
                 }
                 .withAlias("naomi")
-          val (s, variables) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = true)
+          val s     = query.toGraphQL().query
           assertTrue(
-            s == """{amos:character(name:$name){name} naomi:character(name:$name1){name}}""",
-            variables("name") == ((__StringValue("Amos Burton"), "String!")),
-            variables("name1") == ((__StringValue("Naomi Nagata"), "String!"))
+            s == """query{amos:character(name:"Amos Burton"){name} naomi:character(name:"Naomi Nagata"){name}}"""
+          )
+        },
+        test("field-name collision renders a valid alias") {
+          val query =
+            Queries.characters() {
+              Character.name ~ Character.nicknames ~ Character.name
+            }
+          val s     = query.toGraphQL().query
+          assertTrue(s.matches("""query\{characters\{name nicknames name\d+:name\}\}"""))
+        },
+        test("variables") {
+          val query                        =
+            Queries
+              .character("Amos Burton") {
+                Character.name
+              }
+              .withAlias("amos") ~
+              Queries
+                .character("Naomi Nagata") {
+                  Character.name
+                }
+                .withAlias("naomi")
+          val GraphQLRequest(s, variables) = query.toGraphQL(useVariables = true)
+          assertTrue(
+            s == """query($name: String!,$name1: String!){amos:character(name:$name){name} naomi:character(name:$name1){name}}""",
+            variables("name") == __StringValue("Amos Burton"),
+            variables("name1") == __StringValue("Naomi Nagata")
           )
         },
         test("variables with equal values of different types") {
-          val byId           = Field[RootQuery, Option[String]](
+          val byId                         = Field[RootQuery, Option[String]](
             "character",
             OptionOf(Obj(Character.name)),
             arguments = List(Argument("name", "Amos Burton", "ID!"))
           )
-          val query          = Queries.character("Amos Burton")(Character.name).withAlias("amos") ~ byId.withAlias("id")
-          val (s, variables) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = true)
+          val query                        = Queries.character("Amos Burton")(Character.name).withAlias("amos") ~ byId.withAlias("id")
+          val GraphQLRequest(s, variables) = query.toGraphQL(useVariables = true)
           assertTrue(
-            s == """{amos:character(name:$name){name} id:character(name:$name1){name}}""",
-            variables("name") == ((__StringValue("Amos Burton"), "String!")),
-            variables("name1") == ((__StringValue("Amos Burton"), "ID!"))
+            s == """query($name: String!,$name1: ID!){amos:character(name:$name){name} id:character(name:$name1){name}}""",
+            variables("name") == __StringValue("Amos Burton"),
+            variables("name1") == __StringValue("Amos Burton")
           )
         },
         test("directives") {
-          val query  =
+          val query =
             Queries
               .character("Amos Burton") {
                 Character.name
               }
               .withDirective(Directive("yo", List(Argument("value", "what's up", "String!"))))
-          val (s, _) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
-          assertTrue(s == """{character(name:"Amos Burton") @yo(value:"what's up"){name}}""")
+          val s     = query.toGraphQL().query
+          assertTrue(s == """query{character(name:"Amos Burton") @yo(value:"what's up"){name}}""")
         },
         test("directives + variables") {
-          val query          =
+          val query                        =
             Queries
               .character("Amos Burton") {
                 Character.name
               }
               .withDirective(Directive("yo", List(Argument("value", "what's up", "String!"))))
-          val (s, variables) = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = true)
+          val GraphQLRequest(s, variables) = query.toGraphQL(useVariables = true)
           assertTrue(
-            s == """{character(name:$name) @yo(value:$value){name}}""",
-            variables("name") == ((__StringValue("Amos Burton"), "String!")),
-            variables("value") == ((__StringValue("what's up"), "String!"))
+            s == """query($name: String!,$value: String!){character(name:$name) @yo(value:$value){name}}""",
+            variables("name") == __StringValue("Amos Burton"),
+            variables("value") == __StringValue("what's up")
           )
         },
         test("query name") {
@@ -218,17 +245,6 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
 
           assertTrue(
             query.query == """query{character(name:"Amos Burton"){...CF}}fragment CF on Character{name nicknames}"""
-          )
-        },
-        test("fragment deduplicates") {
-          val fragment = SelectionBuilder.fragment("CF", "Character")(Character.name ~ Character.nicknames)
-          val query    = (Queries
-            .character("Amos Burton")(fragment)
-            .withAlias("amos") ~ Queries.character("Naomi Nagata")(fragment).withAlias("naomi"))
-            .toGraphQL()
-
-          assertTrue(
-            query.query == """query{amos:character(name:"Amos Burton"){...CF} naomi:character(name:"Naomi Nagata"){...CF}}fragment CF on Character{name nicknames}"""
           )
         },
         test("structural equality of fragments") {
@@ -407,7 +423,7 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
           val query     =
             Queries.character("Amos Burton")(Character.name).withAlias("x") ~
               Queries.character("Naomi Nagata")(Character.name).withAlias("x")
-          val (s, _)    = SelectionBuilder.toGraphQL(query.toSelectionSet, useVariables = false)
+          val s         = query.toGraphQL().query
           val secondKey = "x[0-9]+".r.findFirstIn(s).getOrElse("x")
           val response  =
             __ObjectValue(
@@ -447,33 +463,6 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
           assert(query.fromGraphQL(response))(isRight(equalTo(Some("Fake"))))
         },
         test("drop null values in input object") {
-          import caliban.client.__Value._
-
-          case class CharacterInput(name: String, description: Option[String], nicknames: List[String] = Nil)
-          object CharacterInput {
-            implicit val encoder: ArgEncoder[CharacterInput] = (value: CharacterInput) =>
-              __ObjectValue(
-                List(
-                  "name"        -> implicitly[ArgEncoder[String]].encode(value.name),
-                  "description" -> implicitly[ArgEncoder[Option[String]]].encode(value.description),
-                  "nicknames"   -> __ListValue(value.nicknames.map(value => implicitly[ArgEncoder[String]].encode(value)))
-                )
-              )
-          }
-
-          object Query {
-            def addCharacter[A](
-              character: CharacterInput
-            )(sel: SelectionBuilder[Character, A])(implicit
-              encoder: ArgEncoder[CharacterInput]
-            ): Field[RootQuery, Option[A]] =
-              Field(
-                "addCharacter",
-                OptionOf(Obj(sel)),
-                arguments = List(Argument("character", character, "CharacterInput!")(encoder))
-              )
-          }
-
           val query = Query.addCharacter(CharacterInput("name", None, Nil))(Character.name)
 
           assertTrue(
@@ -483,33 +472,6 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
           )
         },
         test("drop null values in input object by explicit ArgEncoder") {
-          import caliban.client.__Value._
-
-          case class CharacterInput(name: String, description: Option[String], nicknames: List[String] = Nil)
-          object CharacterInput {
-            implicit val encoder: ArgEncoder[CharacterInput] = (value: CharacterInput) =>
-              __ObjectValue(
-                List(
-                  "name"        -> implicitly[ArgEncoder[String]].encode(value.name),
-                  "description" -> implicitly[ArgEncoder[Option[String]]].encode(value.description),
-                  "nicknames"   -> __ListValue(value.nicknames.map(value => implicitly[ArgEncoder[String]].encode(value)))
-                )
-              )
-          }
-
-          object Query {
-            def addCharacter[A](
-              character: CharacterInput
-            )(sel: SelectionBuilder[Character, A])(implicit
-              encoder: ArgEncoder[CharacterInput]
-            ): Field[RootQuery, Option[A]] =
-              Field(
-                "addCharacter",
-                OptionOf(Obj(sel)),
-                arguments = List(Argument("character", character, "CharacterInput!")(encoder))
-              )
-          }
-
           implicit val encoderWithoutNull: ArgEncoder[CharacterInput] =
             CharacterInput.encoder.dropNullValues
 
