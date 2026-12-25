@@ -5,7 +5,7 @@ import caliban.client.Operations.RootQuery
 import caliban.client.Selection.Directive
 import caliban.client.SelectionBuilder.Field
 import caliban.client.TestData._
-import caliban.client.__Value.{ __ListValue, __ObjectValue, __StringValue }
+import caliban.client.__Value.{ __BooleanValue, __ListValue, __ObjectValue, __StringValue }
 import zio.test.Assertion._
 import zio.test._
 
@@ -299,7 +299,21 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
           )
         },
         test("fragments with directives") {
-          assertCompletes
+          val fragment = SelectionBuilder.fragment("CF", "Character")(Character.name)
+          val include  =
+            fragment.withDirective(Directive("include", List(Argument("if", false, "Boolean!"))))
+          val query    = Queries.character("Amos Burton")(include).withAlias("amos") ~
+            Queries.character("Naomi Nagata")(fragment).withAlias("naomi")
+          assertTrue(
+            query
+              .toGraphQL()
+              .query == """query{amos:character(name:"Amos Burton"){...CF @include(if:false)} naomi:character(name:"Naomi Nagata"){...CF}}fragment CF on Character{name}""",
+            query.toGraphQL(useVariables = true).variables == Map(
+              "name"  -> __StringValue("Amos Burton"),
+              "if"    -> __BooleanValue(false),
+              "name1" -> __StringValue("Naomi Nagata")
+            )
+          )
         }
       ),
       suite("response parsing")(
@@ -402,6 +416,21 @@ object SelectionBuilderSpec extends ZIOSpecDefault {
               )
             )
           assert(query.fromGraphQL(response))(isRight(equalTo((Some("Amos Burton"), Some("Naomi Nagata")))))
+        },
+        test("alias next to a field with the same name") {
+          val query    =
+            Queries.character("Amos Burton")(Character.name).withAlias("zz") ~
+              Queries.character("Naomi Nagata")(Character.name)
+          val response = """{"data":{"character":{"name":"Naomi Nagata"},"zz":{"name":"Amos Burton"}}}"""
+          assertTrue(query.decode(response).map(_._1) == Right((Some("Amos Burton"), Some("Naomi Nagata"))))
+        },
+        test("short out of range") {
+          val field = Field[RootQuery, Short]("n", Scalar())
+          assertTrue(
+            field.decode("""{"data":{"n":7}}""").map(_._1) == Right(7.toShort),
+            field.decode("""{"data":{"n":70000}}""").isLeft,
+            field.decode("""{"data":{"n":1.5}}""").isLeft
+          )
         },
         test("colliding aliases decode to their own values") {
           val query     =
