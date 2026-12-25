@@ -21,14 +21,13 @@ import zio.stream.{ ZSink, ZStream }
 import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.{ switch, tailrec }
 import scala.collection.compat.{ BuildFrom => _, _ }
-import scala.collection.immutable.VectorBuilder
 import scala.collection.mutable.ListBuffer
 import scala.util.control.NonFatal
 
 object Executor {
 
   /**
-   * Executes the given query against a schema. It returns either an [[caliban.CalibanError.ExecutionError]] or a [[ResponseValue]].
+   * Executes the given query against a schema. Execution errors are part of the returned [[GraphQLResponse]].
    * @param request a request object containing all information needed
    * @param plan an execution plan
    * @param fieldWrappers a list of field wrappers
@@ -605,8 +604,4 @@ object Executor {
     }
 
   private val nullValueExit = Exit.succeed(NullValue)
-
-  private implicit class EnrichedVectorBuilderOps[A](private val lb: VectorBuilder[A]) extends AnyVal {
-    def addOne(value: A): VectorBuilder[A] = lb += value
-  }
 }

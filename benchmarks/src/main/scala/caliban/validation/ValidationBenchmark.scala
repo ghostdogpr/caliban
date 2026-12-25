@@ -17,17 +17,7 @@ import java.util.concurrent.TimeUnit
 @Fork(2)
 class ValidationBenchmark {
 
-  def run[A](either: Either[Throwable, A]): A = either.fold(throw _, identity)
-
-  def toRootType[R](graphQL: GraphQL[R]): RootType =
-    run(graphQL.validateRootSchema.map { schema =>
-      RootType(
-        schema.query.opType,
-        schema.mutation.map(_.opType),
-        schema.subscription.map(_.opType)
-      )
-    })
-
+  import ValidationBenchmark._
   import NestedZQueryBenchmarkSchema._
 
   val parsedSimpleQuery        = run(Parser.parseQuery(simpleQuery))
@@ -130,5 +120,17 @@ class ValidationBenchmark {
         validations = Nil
       )
     )
+}
 
+object ValidationBenchmark {
+  def run[A](either: Either[Throwable, A]): A = either.fold(throw _, identity)
+
+  def toRootType[R](graphQL: GraphQL[R]): RootType =
+    run(graphQL.validateRootSchema.map { schema =>
+      RootType(
+        schema.query.opType,
+        schema.mutation.map(_.opType),
+        schema.subscription.map(_.opType)
+      )
+    })
 }

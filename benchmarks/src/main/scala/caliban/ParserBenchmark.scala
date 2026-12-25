@@ -10,7 +10,6 @@ import org.openjdk.jmh.annotations._
 import sangria.parser.QueryParser
 
 import java.util.concurrent.TimeUnit
-import scala.concurrent.ExecutionContextExecutor
 
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.Throughput))
@@ -20,8 +19,6 @@ import scala.concurrent.ExecutionContextExecutor
 @Fork(1)
 class ParserBenchmark {
   import ComplexQueryBenchmark._
-
-  implicit val executionContext: ExecutionContextExecutor = scala.concurrent.ExecutionContext.global
 
   @Benchmark
   def runCaliban(): Document =

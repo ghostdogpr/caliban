@@ -297,6 +297,6 @@ object PathValue {
       else return PathValue.Key(value)
     }
     try PathValue.Index(value.toInt)
-    catch { case NonFatal(_) => PathValue.Key(value) } // Should never happen, just a fallback
+    catch { case NonFatal(_) => PathValue.Key(value) } // The number is too large for an Int
   }
 }

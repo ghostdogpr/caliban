@@ -4,28 +4,16 @@ import caliban.Value._
 import caliban._
 import caliban.introspection.adt.__Type
 import caliban.schema.Types.makeScalar
-import caliban.schema.{ ArgBuilder, Schema, Step }
+import caliban.schema.{ ArgBuilder, PureStep, Schema, Step }
 import play.api.libs.json._
 
 object json {
   implicit val jsonSchema: Schema[Any, JsValue] = new Schema[Any, JsValue] {
-    private def parse(value: JsValue) =
-      responseValueReads
-        .reads(value)
-        .asEither
-        .left
-        .map(parsingException)
-
     override def toType(isInput: Boolean, isSubscription: Boolean): __Type = makeScalar("Json")
-    override def resolve(value: JsValue): Step[Any]                        = Step.fromEither(parse(value))
+    override def resolve(value: JsValue): Step[Any]                        = PureStep(jsonToResponseValue(value))
   }
 
   implicit val jsonArgBuilder: ArgBuilder[JsValue] = (input: InputValue) => Right(inputValueWrites.writes(input))
-
-  private def parsingException(
-    errs: scala.collection.Seq[(JsPath, scala.collection.Seq[JsonValidationError])]
-  ) =
-    new Throwable(s"Couldn't decode json: $errs")
 
   private val valueWrites: Writes[Value] = Writes {
     case NullValue           => JsNull
@@ -70,9 +58,6 @@ object json {
     ResponseValue.ObjectValue(fields.map { case (k, v) =>
       k -> jsonToResponseValue(v)
     })
-
-  private val responseValueReads: Reads[ResponseValue] =
-    Reads(json => JsSuccess(jsonToResponseValue(json)))
 }
 
 /**

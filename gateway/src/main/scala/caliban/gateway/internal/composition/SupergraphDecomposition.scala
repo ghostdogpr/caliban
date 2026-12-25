@@ -27,9 +27,6 @@ private[gateway] object SupergraphDecomposition {
    */
   final case class Graph(key: String, name: String, url: URL)
 
-  /**
-   * A subgraph projected out of the supergraph.
-   */
   final case class Projected(graph: Graph, document: Document)
 
   def decompose(document: Document): Either[List[String], List[Projected]] =
@@ -570,7 +567,6 @@ private final class SupergraphDecomposition private (graph: Graph, ctx: Projecti
         // lands in every member graph and so is the one that most needs declaring shareable.
         Some(Directive("shareable")).filter(_ => ctx.shareable(value.name, field.name, graph.key))
       ).flatten
-      // `validate` already proved every declared type parses, so the fallback is unreachable.
       val ofType     = entry.fieldType.flatMap(parseFieldType).getOrElse(field.ofType)
 
       field.copy(

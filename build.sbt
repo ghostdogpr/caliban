@@ -381,13 +381,11 @@ lazy val catsInterop = project
   .in(file("interop/cats"))
   .settings(name := "caliban-cats")
   .settings(commonSettings)
+  .settings(kindProjectorSettings)
   .settings(enableMimaSettingsJVM)
   .disablePlugins(AssemblyPlugin)
   .settings(
-    libraryDependencies ++= {
-      if (scalaVersion.value == scala3) Seq()
-      else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
-    } ++ Seq(
+    libraryDependencies ++= Seq(
       "org.typelevel" %% "cats-effect"      % catsEffect3Version,
       "co.fs2"        %% "fs2-core"         % fs2Version,
       "dev.zio"       %% "zio-interop-cats" % zioInteropCats3Version,
@@ -416,23 +414,20 @@ lazy val tapirInterop = project
   .in(file("interop/tapir"))
   .settings(name := "caliban-tapir")
   .settings(commonSettings)
+  .settings(kindProjectorSettings)
   .settings(enableMimaSettingsJVM)
   .disablePlugins(AssemblyPlugin)
   .settings(
-    libraryDependencies ++= {
-      if (scalaVersion.value == scala3) Seq()
-      else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
-    } ++
-      Seq(
-        "com.softwaremill.sttp.tapir"           %% "tapir-core"            % tapirVersion,
-        "com.softwaremill.sttp.tapir"           %% "tapir-zio"             % tapirVersion,
-        "com.softwaremill.sttp.tapir"           %% "tapir-jsoniter-scala"  % tapirVersion,
-        "com.softwaremill.sttp.tapir"           %% "tapir-sttp-client4"    % tapirVersion    % Test,
-        "com.softwaremill.sttp.client4"         %% "zio"                   % sttpVersion     % Test,
-        "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % jsoniterVersion % Test,
-        "dev.zio"                               %% "zio-test"              % zioVersion      % Test,
-        "dev.zio"                               %% "zio-test-sbt"          % zioVersion      % Test
-      )
+    libraryDependencies ++= Seq(
+      "com.softwaremill.sttp.tapir"           %% "tapir-core"            % tapirVersion,
+      "com.softwaremill.sttp.tapir"           %% "tapir-zio"             % tapirVersion,
+      "com.softwaremill.sttp.tapir"           %% "tapir-jsoniter-scala"  % tapirVersion,
+      "com.softwaremill.sttp.tapir"           %% "tapir-sttp-client4"    % tapirVersion    % Test,
+      "com.softwaremill.sttp.client4"         %% "zio"                   % sttpVersion     % Test,
+      "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % jsoniterVersion % Test,
+      "dev.zio"                               %% "zio-test"              % zioVersion      % Test,
+      "dev.zio"                               %% "zio-test-sbt"          % zioVersion      % Test
+    )
   )
   .dependsOn(core)
 
@@ -440,21 +435,18 @@ lazy val http4s = project
   .in(file("adapters/http4s"))
   .settings(name := "caliban-http4s")
   .settings(commonSettings)
+  .settings(kindProjectorSettings)
   .settings(enableMimaSettingsJVM)
   .disablePlugins(AssemblyPlugin)
   .settings(
-    libraryDependencies ++= {
-      if (scalaVersion.value == scala3) Seq()
-      else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
-    } ++
-      Seq(
-        "dev.zio"                     %% "zio-interop-cats"        % zioInteropCats3Version,
-        "org.typelevel"               %% "cats-effect"             % catsEffect3Version,
-        "com.softwaremill.sttp.tapir" %% "tapir-http4s-server-zio" % tapirVersion,
-        "org.http4s"                  %% "http4s-ember-server"     % http4sVersion % Test,
-        "dev.zio"                     %% "zio-test"                % zioVersion    % Test,
-        "dev.zio"                     %% "zio-test-sbt"            % zioVersion    % Test
-      )
+    libraryDependencies ++= Seq(
+      "dev.zio"                     %% "zio-interop-cats"        % zioInteropCats3Version,
+      "org.typelevel"               %% "cats-effect"             % catsEffect3Version,
+      "com.softwaremill.sttp.tapir" %% "tapir-http4s-server-zio" % tapirVersion,
+      "org.http4s"                  %% "http4s-ember-server"     % http4sVersion % Test,
+      "dev.zio"                     %% "zio-test"                % zioVersion    % Test,
+      "dev.zio"                     %% "zio-test-sbt"            % zioVersion    % Test
+    )
   )
   .dependsOn(core % "compile->compile;test->test", tapirInterop % "compile->compile;test->test", catsInterop)
 
@@ -494,13 +486,11 @@ lazy val pekkoHttp = project
   .in(file("adapters/pekko-http"))
   .settings(name := "caliban-pekko-http")
   .settings(commonSettings)
+  .settings(kindProjectorSettings)
   .settings(enableMimaSettingsJVM)
   .disablePlugins(AssemblyPlugin)
   .settings(
-    libraryDependencies ++= {
-      if (scalaVersion.value == scala3) Seq()
-      else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
-    } ++ Seq(
+    libraryDependencies ++= Seq(
       "org.apache.pekko"            %% "pekko-http"              % pekkoHttpVersion,
       "com.softwaremill.sttp.tapir" %% "tapir-pekko-http-server" % tapirVersion
     )
@@ -511,16 +501,13 @@ lazy val play = project
   .in(file("adapters/play"))
   .settings(name := "caliban-play")
   .settings(commonSettings)
+  .settings(kindProjectorSettings)
   .settings(enableMimaSettingsJVM)
   .disablePlugins(AssemblyPlugin)
   .settings(
     skip           := (scalaVersion.value == scala212),
     ideSkipProject := (scalaVersion.value == scala212),
     crossScalaVersions -= scala212,
-    libraryDependencies ++= {
-      if (scalaVersion.value == scala3) Seq()
-      else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
-    },
     libraryDependencies ++= Seq(
       "org.playframework"           %% "play"                   % playVersion,
       "com.softwaremill.sttp.tapir" %% "tapir-play-server"      % tapirVersion,
@@ -627,7 +614,6 @@ lazy val examples = project
     catsInterop,
     quickAdapter,
     play,
-    /*monixInterop,*/
     tapirInterop,
     clientJVM,
     federation,
@@ -770,9 +756,7 @@ lazy val gatewayBenchmark = project
     name           := "caliban-gateway-benchmark",
     publish / skip := true,
     libraryDependencies ++= Seq(
-      "dev.zio" %% "zio-http"     % zioHttpVersion,
-      "dev.zio" %% "zio-test"     % zioVersion % Test,
-      "dev.zio" %% "zio-test-sbt" % zioVersion % Test
+      "dev.zio" %% "zio-http" % zioHttpVersion
     )
   )
   .dependsOn(gateway, quickAdapter)
@@ -803,6 +787,13 @@ lazy val docs = project
     )
   )
   .dependsOn(core, catsInterop, tapirInterop, http4s, tools, quickAdapter, federation, gateway, gatewayTracing)
+
+lazy val kindProjectorSettings = Def.settings(
+  libraryDependencies ++= {
+    if (scalaVersion.value == scala3) Seq()
+    else Seq(compilerPlugin(("org.typelevel" %% "kind-projector" % "0.13.4").cross(CrossVersion.full)))
+  }
+)
 
 lazy val commonSettings = Def.settings(
   apiMappingSettings,

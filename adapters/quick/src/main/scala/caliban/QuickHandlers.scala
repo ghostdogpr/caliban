@@ -11,7 +11,7 @@ final case class QuickHandlers[-R](
 ) {
 
   /**
-   * Applies a ZIO HTTP `HandlerAspect` to both the api and upload handlers
+   * Applies a ZIO HTTP `HandlerAspect` to all the handlers
    */
   def @@[R1 <: R](aspect: HandlerAspect[R1, Unit]): QuickHandlers[R1] = {
     implicit val trace: Trace = Trace.empty

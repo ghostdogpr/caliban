@@ -1,10 +1,8 @@
 package caliban.federation
 
-import caliban.CalibanError.ExecutionError
 import caliban.execution.Field
-import caliban.federation.v2x.FederationDirectivesV2_12.{ buildCacheTags, Cacheable }
+import caliban.federation.v2x.FederationDirectivesV2_12.Cacheable
 import caliban.introspection.adt.__Type
-import caliban.schema.Step.QueryStep
 import caliban.schema.{ ArgBuilder, Extended, Schema, Step }
 import caliban.{ CalibanError, InputValue, ResponseValue }
 import zio.ZIO

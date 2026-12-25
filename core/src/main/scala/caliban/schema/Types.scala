@@ -134,7 +134,7 @@ object Types {
     )
 
   /**
-   * Returns a map of all the types nested within the given root type.
+   * Returns all the types nested within the given root type.
    */
   def collectTypes(t: __Type, existingTypes: List[__Type] = Nil): List[__Type] =
     t.kind match {
@@ -205,8 +205,8 @@ object Types {
    * Tries to unify two types by widening them to a common supertype.
    *
    * @example {{{unify(string, makeNonNull(string)) // => Some(__Type(SCALAR, Some("String")))}}}
-   * @param t1 type second type to unify
-   * @param t2 the first type to unify
+   * @param t1 the first type to unify
+   * @param t2 the second type to unify
    * @return the unified type if one could be found
    */
   def unify(t1: __Type, t2: __Type): Option[__Type] =

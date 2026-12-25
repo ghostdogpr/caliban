@@ -73,11 +73,6 @@ abstract class FederationSupport(
 
       private lazy val _entityMap = resolvers.flatMap(r => r.toType.name.map(_ -> r)).toMap
 
-      /**
-       * Resolves `T` by turning a value of type `T` into an execution step that describes how to resolve the value.
-       *
-       * @param value a value of type `T`
-       */
       override def resolve(value: _Entity): Step[R] =
         _entityMap
           .getOrElse(value.__typename, null) match {

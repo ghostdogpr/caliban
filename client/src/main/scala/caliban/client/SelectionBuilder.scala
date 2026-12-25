@@ -10,7 +10,6 @@ import com.github.plokhotnyuk.jsoniter_scala.core._
 import sttp.client4._
 import sttp.client4.jsoniter._
 import sttp.model.{ HeaderNames, Uri }
-import scala.collection.immutable.{ Map => SMap }
 import scala.util.control.NonFatal
 import scala.math.max
 
@@ -415,14 +414,8 @@ object SelectionBuilder {
 
     override private[caliban] def fromGraphQL(value: __Value) = Right(a)
 
-    /**
-     * Add the given directive to the selection
-     */
     override def withDirective(directive: Directive): SelectionBuilder[Any, A] = self
 
-    /**
-     * Use the given alias for this selection
-     */
     override def withAlias(alias: String): SelectionBuilder[Any, A] = self
   }
 
@@ -455,22 +448,4 @@ object SelectionBuilder {
         (res ~ sel).map { case (as, a) => a :: as }
       }
       .map(_.reverse)
-
-  private[client] def toGraphQL(
-    fields: List[Selection],
-    useVariables: Boolean,
-    dropNullInputValues: Boolean = false,
-    variables: SMap[String, (__Value, String)] = SMap()
-  ): (String, SMap[String, (__Value, String)]) = {
-    val (query, state) = SelectionRenderer.selections.render(
-      fields,
-      SelectionRenderer.RenderState(variables, Set.empty),
-      SelectionRenderer.Options(
-        useVariables = useVariables,
-        dropNullInputValues = dropNullInputValues
-      )
-    )
-
-    (query, state.variables)
-  }
 }

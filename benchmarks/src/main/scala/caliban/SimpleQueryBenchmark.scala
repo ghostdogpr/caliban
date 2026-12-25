@@ -1,15 +1,10 @@
 package caliban
 
-import cats.effect.IO
-import io.circe.Json
 import org.openjdk.jmh.annotations._
-import sangria.execution._
-import sangria.marshalling.circe._
-import sangria.parser.QueryParser
 
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration._
-import scala.concurrent.{ Await, ExecutionContextExecutor, Future }
+import scala.concurrent.Await
 
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.Throughput))
@@ -20,8 +15,6 @@ import scala.concurrent.{ Await, ExecutionContextExecutor, Future }
 class SimpleQueryBenchmark {
   import SimpleQueryBenchmark._
 
-  implicit val executionContext: ExecutionContextExecutor = scala.concurrent.ExecutionContext.global
-
   @Benchmark
   def runCaliban(): Unit = {
     val io = Caliban.interpreter.execute(simpleQuery)
@@ -31,9 +24,7 @@ class SimpleQueryBenchmark {
 
   @Benchmark
   def runSangria(): Unit = {
-    val future: Future[Json] =
-      Future.fromTry(QueryParser.parse(simpleQuery)).flatMap(queryAst => Executor.execute(Sangria.schema, queryAst))
-    Await.result(future, 1.minute)
+    Await.result(Sangria.execute(simpleQuery), 1.minute)
     ()
   }
 
@@ -46,11 +37,7 @@ class SimpleQueryBenchmark {
 
   @Benchmark
   def runGql(): Unit = {
-    val io = gql.Compiler[IO].compile(Gql.schema, simpleQuery) match {
-      case Right(gql.Application.Query(run)) => run
-      case _                                 => IO.raiseError(new Exception("Failed to compile"))
-    }
-    Gql.run(io)
+    Gql.run(Gql.compileAndRun(simpleQuery))
     ()
   }
 }

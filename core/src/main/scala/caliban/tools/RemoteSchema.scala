@@ -21,7 +21,7 @@ object RemoteSchema {
   private[caliban] final case class Normalized(rootType: RootType, document: Document)
 
   /**
-   * Turns an introspection schema into a caliban.parsing.adt.__Schema
+   * Turns an introspection schema into a [[caliban.introspection.adt.__Schema]]
    * which can in turn be used for more advanced use cases such as schema
    * stitching.
    */

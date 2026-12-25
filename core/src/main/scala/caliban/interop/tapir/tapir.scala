@@ -5,7 +5,7 @@ import sttp.tapir.{ Schema, SchemaType }
 
 /**
  * This class is an implementation of the pattern described in https://blog.7mind.io/no-more-orphans.html
- * It makes it possible to mark circe dependency as optional and keep Encoders defined in the companion object.
+ * It makes it possible to mark the tapir dependency as optional and keep the schemas defined in the companion object.
  */
 private[caliban] trait IsTapirSchema[F[_]]
 private[caliban] object IsTapirSchema {

@@ -90,14 +90,7 @@ object HttpInterpreter {
       PublicEndpoint[(GraphQLRequest, ServerRequest), TapirResponse, CalibanResponse[streams.BinaryStream], S]
     ] = {
       val endpoints = interpreter.endpoints(streams)
-      if (path.nonEmpty) {
-        val p: List[EndpointInput[Unit]]   = path.map(stringToPath)
-        val fixedPath: EndpointInput[Unit] = p.tail.foldLeft(p.head)(_ / _)
-
-        endpoints.map(_.prependIn(fixedPath))
-      } else {
-        endpoints
-      }
+      pathPrefix(path).fold(endpoints)(prefix => endpoints.map(_.prependIn(prefix)))
     }
 
     def executeRequest[BS](

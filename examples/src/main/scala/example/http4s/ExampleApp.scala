@@ -2,12 +2,10 @@ package example.http4s
 
 import caliban.{ GraphQL, Http4sAdapter }
 import caliban.interop.tapir.{ HttpInterpreter, WebSocketInterpreter }
-import cats.data.Kleisli
 import com.comcast.ip4s._
 import example.ExampleData._
 import example.{ ExampleApi, ExampleService }
 import fs2.io.net.Network
-import org.http4s.StaticFile
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.implicits._
 import org.http4s.server.Router

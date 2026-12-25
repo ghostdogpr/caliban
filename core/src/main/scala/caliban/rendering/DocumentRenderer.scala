@@ -377,16 +377,8 @@ object DocumentRenderer extends Renderer[Document] {
         unsafeRenderImpl("extend schema", None, directives, query, mutation, subscription, indent, write)
       }
     }
-  // TODO: The implementation of schemaRenderer is wrong. Two schema definations is invalid. The current implementation
-  // treats it as an extension. The correct implementation should be the follwoing one but I'm keeping the old one for
-  // backward compatibility for now.
-  //  private lazy val schemaRenderer: Renderer[SchemaDefinition] = new Renderer[SchemaDefinition] with SchemaOps {
-  //    override def unsafeRender(definition: SchemaDefinition, indent: Option[Int], writer: StringBuilder): Unit = {
-  //      import definition._
-  //      unsafeRenderImpl("schema", description, directives, query, mutation, subscription, indent, writer)
-  //    }
-  //  }
 
+  // A definition without a query or with directives only is rendered as an extension for backward compatibility.
   private lazy val schemaRenderer: Renderer[SchemaDefinition] = new Renderer[SchemaDefinition] {
     override def unsafeRender(definition: SchemaDefinition, indent: Option[Int], writer: StringBuilder): Unit =
       definition match {

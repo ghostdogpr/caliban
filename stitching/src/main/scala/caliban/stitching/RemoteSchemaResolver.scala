@@ -61,15 +61,6 @@ case class RemoteSchemaResolver(schema: __Schema, typeMap: Map[String, __Type]) 
 }
 
 object RemoteSchemaResolver {
-  def fromSchema(schema: __Schema): RemoteSchemaResolver = {
-    val typeMap = schema.types
-      .collect({ t =>
-        t.name match {
-          case Some(name) => name -> t
-        }
-      })
-      .toMap
-
-    RemoteSchemaResolver(schema, typeMap)
-  }
+  def fromSchema(schema: __Schema): RemoteSchemaResolver =
+    RemoteSchemaResolver(schema, schema.types.flatMap(t => t.name.map(_ -> t)).toMap)
 }

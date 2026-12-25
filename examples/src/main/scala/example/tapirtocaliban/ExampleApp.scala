@@ -5,10 +5,8 @@ import caliban.interop.tapir._
 import caliban.{ GraphQL, Http4sAdapter }
 import caliban.schema.Schema.auto._
 import caliban.schema.ArgBuilder.auto._
-import cats.data.Kleisli
 import com.comcast.ip4s._
 import fs2.io.net.Network
-import org.http4s.StaticFile
 import org.http4s.implicits._
 import org.http4s.server.Router
 import org.http4s.ember.server.EmberServerBuilder

@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 @Fork(2)
 class FragmentValidatorBenchmark {
   import FragmentValidatorBenchmark._
+  import ValidationBenchmark.run
 
   @Benchmark
   def fragmentConflicts(): Any =
@@ -28,8 +29,7 @@ class FragmentValidatorBenchmark {
 object FragmentValidatorBenchmark {
   import caliban.schema.Schema.auto._
   import caliban.schema.ArgBuilder.auto._
-
-  def run[A](either: Either[Throwable, A]): A = either.fold(throw _, identity)
+  import ValidationBenchmark.{ run, toRootType }
 
   case class Owner(name: String, age: Int, address: String)
 
@@ -79,14 +79,7 @@ object FragmentValidatorBenchmark {
   val api: GraphQL[Any] =
     graphQL(RootResolver(Query(Dog("Rex", Some("Rexie"), 5, _ => true, None), Nil)))
 
-  val rootType: RootType =
-    run(api.validateRootSchema.map { schema =>
-      RootType(
-        schema.query.opType,
-        schema.mutation.map(_.opType),
-        schema.subscription.map(_.opType)
-      )
-    })
+  val rootType: RootType = toRootType(api)
 
   // Query designed to stress the shape/parents/groups caches inside
   // FragmentValidator.findConflictsWithinSelectionSet:

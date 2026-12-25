@@ -17,7 +17,7 @@ trait FederationDirectivesV2_12 extends FederationDirectivesV2_11 with Cacheable
   case class GQLCacheTag(format: String) extends GQLDirective(CacheTag(format))
 
   def cacheField[A](field: A)(tags: List[String]): Extended[A] =
-    Extended(field, FederationDirectivesV2_12.buildCacheTags(tags))
+    Extended(field, Cacheable.instance.fromTags(tags))
 }
 
 trait CacheableLowPrio {
@@ -48,13 +48,4 @@ Please make sure to import `caliban.federation.v2_12._` or later.
         )
     }
   }
-
-  private def buildCacheTags(tags: List[String]): ResponseValue.ObjectValue =
-    ResponseValue.ObjectValue(
-      List(
-        "apolloEntityCacheTags" -> ResponseValue.ListValue(
-          List(ResponseValue.ListValue(tags.map(StringValue(_))))
-        )
-      )
-    )
 }

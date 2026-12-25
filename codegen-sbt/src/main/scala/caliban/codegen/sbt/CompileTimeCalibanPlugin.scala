@@ -16,19 +16,13 @@ object CompileTimeCalibanServerPlugin extends AutoPlugin {
 
   object autoImport extends caliban.codegen.compiletime.Config {
 
-    /* ## Tasks and settings namespace
-     *
-     * (https://www.scala-sbt.org/1.x/docs/Plugins-Best-Practices.html#Using+a+%E2%80%9Cmain%E2%80%9D+task+scope+for+settings)
-     */
     lazy val ctCalibanServer: TaskKey[Unit] = taskKey[Unit]("Plugin configuration keys namespace")
 
-    // ## Required Plugin configurations
     lazy val ctCalibanServerSettings: SettingKey[Seq[(String, ClientGenerationSettings)]] =
       settingKey[Seq[(String, ClientGenerationSettings)]](
         "(Required) List of GraphQL API reference and client generation configuration"
       )
 
-    // ## Plugin task
     @transient
     lazy val ctCalibanServerGenerate: TaskKey[Seq[File]] = taskKey[Seq[File]]("Internal task")
   }
@@ -64,7 +58,6 @@ object CompileTimeCalibanServerPlugin extends AutoPlugin {
       Seq(
         ctCalibanServerSettings := Seq.empty,
         ctCalibanServerGenerate :=
-          // That helped: https://stackoverflow.com/q/26244115/2431728
           Def.taskDyn {
             import Functions._
 
@@ -131,11 +124,6 @@ object CompileTimeCalibanServerPlugin extends AutoPlugin {
                   generated.map(_._1)
                 }
 
-              /**
-               * These settings are used to track the need to re-generate the code.
-               *
-               * When one of the value of these settings changes, then this plugin knows that it has to re-generate the code.
-               */
               val trackedSettings: Def.Initialize[Task[TrackedSettings]] =
                 Def.taskDyn {
                   Def.task {
@@ -162,14 +150,6 @@ object CompileTimeCalibanServerPlugin extends AutoPlugin {
     ) ++ inConfig(Compile)(pluginSettings) ++ inConfig(Test)(pluginSettings)
 }
 
-/**
- * Sbt plugin authors documentation:
- * ---------------------------------
- *
- * Interesting documentations about how to write sbt plugins:
- *  - https://www.scala-sbt.org/1.x/docs/Plugins.html
- *  - https://www.scala-sbt.org/1.x/docs/Plugins-Best-Practices.html
- */
 object CompileTimeCalibanClientPlugin extends AutoPlugin with CompileTimeCalibanClientPluginCompat {
   override def requires = plugins.JvmPlugin
   override def trigger  = noTrigger
@@ -209,26 +189,18 @@ object CompileTimeCalibanClientPlugin extends AutoPlugin with CompileTimeCaliban
       |""".stripMargin.trim
 
   object autoImport {
-
-    /* ## Tasks and settings namespace
-     *
-     * (https://www.scala-sbt.org/1.x/docs/Plugins-Best-Practices.html#Using+a+%E2%80%9Cmain%E2%80%9D+task+scope+for+settings)
-     */
     lazy val ctCalibanClient: TaskKey[Unit] = taskKey[Unit]("Plugin configuration keys namespace")
 
-    // ## Required Plugin configurations
     lazy val ctCalibanClientsSettings: SettingKey[Seq[Project]] =
       settingKey[Seq[Project]](
         "(Required) List of projects being configured with the `CompileTimeCalibanServerPlugin` plugin for which we want to generate client(s)"
       )
 
-    // ## Optional Plugin configurations
     lazy val ctCalibanClientsVersionedCode: SettingKey[Boolean] =
       settingKey[Boolean](
         "(Optional) If true, the generated client will be in the `src/main/scala` of your sbt module. If false, the code will be generated in `target/scala_x.xx/src_managed`. Default: `true`"
       )
 
-    // ## Plugin task
     @transient
     lazy val ctCalibanClientGenerate: TaskKey[Seq[File]] = taskKey[Seq[File]](
       "Generate Caliban Client(s) code at compile time. Automatically configured to be triggered when compilation is triggered"
@@ -236,17 +208,12 @@ object CompileTimeCalibanClientPlugin extends AutoPlugin with CompileTimeCaliban
   }
   import autoImport._
 
-  /**
-   * I have to apologize for the readability and complexity of this code.
-   * I did my best with the limited knowledge I have and the constraints that sbt is putting on us 😕
-   */
   private lazy val pluginSettings =
     inTask(ctCalibanClient)(
       Seq(
         ctCalibanClientsSettings      := Seq.empty,
         ctCalibanClientsVersionedCode := true,
         ctCalibanClientGenerate       := {
-          // That helped: https://stackoverflow.com/q/26244115/2431728
           Def.taskDyn {
             import Functions._
 
@@ -325,11 +292,6 @@ object CompileTimeCalibanClientPlugin extends AutoPlugin with CompileTimeCaliban
                   }
                 }.tap(_ => log.info(s"ctCalibanClient - Generation done!"))
 
-              /**
-               * These settings are used to track the need to re-generate the code.
-               *
-               * When one of the value of these settings changes, then this plugin knows that it has to re-generate the code.
-               */
               val trackedSettings: Def.Initialize[Task[TrackedSettings]] =
                 Def.taskDyn {
                   import CompileTimeCalibanServerPlugin.autoImport._
@@ -375,9 +337,6 @@ private[caliban] object Functions {
 
   implicit final class SeqTaskOps[A](private val seq: Seq[A]) extends AnyVal {
     import sbt.Scoped.richTaskSeq
-
-    def traverseT[B](f: A => Def.Initialize[Task[B]]): Def.Initialize[Task[Seq[B]]] =
-      seq.map(f).join
 
     def flatTraverseT[B](f: A => Def.Initialize[Task[Seq[B]]]): Def.Initialize[Task[Seq[B]]] =
       seq.map(f).join.map(_.flatten)

@@ -144,15 +144,8 @@ object HttpUploadInterpreter {
     override def endpoint[S](
       streams: Streams[S]
     ): PublicEndpoint[UploadRequest, TapirResponse, CalibanResponse[streams.BinaryStream], S] = {
-      val endpoints = interpreter.endpoint(streams)
-      if (path.nonEmpty) {
-        val p: List[EndpointInput[Unit]]   = path.map(stringToPath)
-        val fixedPath: EndpointInput[Unit] = p.tail.foldLeft(p.head)(_ / _)
-
-        endpoints.prependIn(fixedPath)
-      } else {
-        endpoints
-      }
+      val endpoint = interpreter.endpoint(streams)
+      pathPrefix(path).fold(endpoint)(endpoint.prependIn(_))
     }
 
     def executeRequest[BS](

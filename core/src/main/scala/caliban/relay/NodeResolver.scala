@@ -53,12 +53,7 @@ object NodeResolver {
   def fromZIO[R, ID, T](
     resolver: ID => ZQuery[R, CalibanError, Option[T]]
   )(implicit schema: Schema[R, T]): NodeResolver[R, ID] =
-    new NodeResolver[R, ID] {
-      override def resolve(id: ID): Step[R] =
-        QueryStep(resolver(id).map(_.fold[Step[R]](Step.NullStep)(schema.resolve)))
-
-      override def toType: __Type = schema.toType_()
-    }
+    fromQuery(resolver)
 
   def fromQuery[R, ID, T](
     resolver: ID => ZQuery[R, CalibanError, Option[T]]
@@ -73,12 +68,7 @@ object NodeResolver {
   final class FromPartiallyApplied[ID](val dummy: Boolean = false) {
     def apply[R, T](
       resolver: ID => ZQuery[R, CalibanError, Option[T]]
-    )(implicit schema: Schema[R, T]): NodeResolver[R, ID] = new NodeResolver[R, ID] {
-      override def resolve(id: ID): Step[R] =
-        QueryStep(resolver(id).map(_.fold[Step[R]](Step.NullStep)(schema.resolve)))
-
-      override def toType: __Type = schema.toType_()
-    }
+    )(implicit schema: Schema[R, T]): NodeResolver[R, ID] = fromQuery(resolver)
   }
 
   final class FromMetadataPartiallyApplied[ID](val dummy: Boolean = false) {

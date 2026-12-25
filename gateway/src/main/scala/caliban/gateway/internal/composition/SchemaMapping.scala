@@ -86,7 +86,7 @@ private[gateway] final class SchemaMapping private (
   }
 
   def representationToSource(typeName: String, value: InputObjectValue): InputObjectValue =
-    if (mappings.renamesNothing) value
+    if (mappings.renames.isEmpty) value
     else mapRepresentation(typeName, value)
 
   private[internal] def requiredSelectionToSource(
@@ -320,7 +320,7 @@ private[gateway] object SchemaMapping {
     transformations: List[SchemaTransformation]
   ): Either[List[String], SchemaMapping] = {
     val roots    = List(
-      Some(QueryRoot -> rootType.queryType),
+      Some("Query" -> rootType.queryType),
       rootType.mutationType.map("Mutation" -> _),
       rootType.subscriptionType.map("Subscription" -> _)
     ).flatten.flatMap { case (operation, tpe) => tpe.name.map(_ -> operation) }.toMap
@@ -486,11 +486,7 @@ private[gateway] object SchemaMapping {
     protected def transport(context: ValidationContext) = context.transportTypes(typeName)
   }
 
-  private val QueryRoot = "Query"
-
   private final case class Mappings(rootNames: Map[String, String], renames: Map[Target, String], hidden: Set[Target]) {
-    def renamesNothing: Boolean = renames.isEmpty
-
     def nonEmpty: Boolean = renames.nonEmpty || rootNames.nonEmpty || hidden.nonEmpty
   }
 }

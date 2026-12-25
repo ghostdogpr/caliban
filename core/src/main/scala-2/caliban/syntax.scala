@@ -25,9 +25,9 @@ private[caliban] object syntax {
 
   // The implicit classes below are for methods that don't exist in Scala 2.12 so we add them as syntax methods instead
   implicit class EnrichedListBufferOps[A](private val lb: ListBuffer[A]) extends AnyVal {
-    // This method doesn't exist in Scala 2.12 so we just use `.map` for it instead
     def addOne(elem: A): ListBuffer[A]            = lb += elem
     def addAll(elems: Iterable[A]): ListBuffer[A] = lb ++= elems
+    // `mapInPlace` doesn't exist in Scala 2.12 so we just use `.map` for it instead
     def mapInPlace[B](f: A => B): ListBuffer[B]   = lb.map(f)
   }
 }

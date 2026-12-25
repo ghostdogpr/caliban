@@ -1,15 +1,15 @@
 package caliban
 
 import caliban.Data._
-import caliban.parsing.adt.Document
 import caliban.schema.Schema.auto._
 import caliban.schema.ArgBuilder.auto._
 import cats.effect.IO
 import grackle.generic.GenericMapping
 import io.circe.{ Encoder, Json }
+import sangria.parser.QueryParser
 import zio.{ Runtime, Task, UIO, Unsafe, ZIO }
 
-import scala.concurrent.Future
+import scala.concurrent.{ ExecutionContext, ExecutionContextExecutor, Future }
 
 object Caliban {
   import caliban.schema.Schema
@@ -34,8 +34,7 @@ object Caliban {
     )
   )
 
-  val gql: GraphQL[Any]  = graphQL(resolver)
-  val document: Document = gql.toDocument
+  val gql: GraphQL[Any] = graphQL(resolver)
 
   val interpreter: GraphQLInterpreter[Any, CalibanError] = run(gql.interpreter)
 
@@ -104,6 +103,13 @@ object Sangria {
 
   val schema: Schema[Unit, Unit] = Schema(QueryType)
 
+  def execute(query: String): Future[Json] = {
+    import sangria.execution.Executor
+    import sangria.marshalling.circe._
+
+    implicit val executionContext: ExecutionContextExecutor = ExecutionContext.global
+    Future.fromTry(QueryParser.parse(query)).flatMap(Executor.execute(schema, _))
+  }
 }
 
 object Grackle extends GenericMapping[IO] {
@@ -280,6 +286,12 @@ object Gql {
     )
   )
   val schema     = run(makeSchema)
+
+  def compileAndRun(query: String): IO[QueryResult] =
+    Compiler[IO].compile(schema, query) match {
+      case Right(Application.Query(run)) => run
+      case _                             => IO.raiseError(new Exception("Failed to compile"))
+    }
 
   def run[A](io: IO[A]): A = io.unsafeRunSync()(cats.effect.unsafe.IORuntime.global)
 }

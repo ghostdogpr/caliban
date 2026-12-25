@@ -17,8 +17,6 @@ private[gateway] final class ResponseProjection private (
   fields: java.util.HashMap[String, ResponseProjection.Entry],
   typeNames: Map[String, String]
 ) {
-  def apply(value: ResponseValue): ResponseValue = project(value)
-
   def path(errorPath: List[PathValue]): List[PathValue] = errorPath match {
     case PathValue.Key(name) :: tail    =>
       val entry = fields.get(name)
@@ -37,7 +35,7 @@ private[gateway] final class ResponseProjection private (
 
   private val active: Boolean = traversesChildren || translatesTypename || restoresNames
 
-  private def project(value: ResponseValue): ResponseValue =
+  def apply(value: ResponseValue): ResponseValue =
     if (!active) value
     else
       value match {
@@ -52,7 +50,7 @@ private[gateway] final class ResponseProjection private (
         values.foreach { case field @ (name, nested) =>
           val entry       = fields.get(name)
           val clientName  = if (entry eq null) name else entry.clientName
-          val clientValue = if (entry eq null) nested else entry.value.project(nested)
+          val clientValue = if (entry eq null) nested else entry.value(nested)
           restored.get(clientName) match {
             case None                                                           => restored.update(clientName, clientValue)
             // A repeated upstream key keeps its first value, as completion reads it.
@@ -65,7 +63,7 @@ private[gateway] final class ResponseProjection private (
       case ObjectValue(values)                  =>
         ObjectValue(values.map { field =>
           val entry = fields.get(field._1)
-          if ((entry eq null) || !entry.value.active) field else field._1 -> entry.value.project(field._2)
+          if ((entry eq null) || !entry.value.active) field else field._1 -> entry.value(field._2)
         })
       case ListValue(values)                    => ListValue(values.map(projectChildren))
       case other                                => other

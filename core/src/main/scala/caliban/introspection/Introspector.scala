@@ -12,7 +12,6 @@ import caliban.wrappers.Wrapper.IntrospectionWrapper
 import zio.{ Exit, ZIO }
 import zio.query.ZQuery
 
-import scala.annotation.tailrec
 import scala.collection.immutable.ListSet
 import scala.collection.mutable
 
@@ -99,15 +98,6 @@ object Introspector extends IntrospectionDerivation {
     // Fragments on the query root (`... on Query`) only match when the introspection root has the same name
     val executionSchema = introspectionSchema.rename(rootType.queryType.name.getOrElse("Query"))
 
-    @tailrec
-    def wrap(
-      query: ZIO[R, ExecutionError, __Introspection]
-    )(wrappers: List[IntrospectionWrapper[R]]): ZIO[R, ExecutionError, __Introspection] =
-      wrappers match {
-        case Nil             => query
-        case wrapper :: tail => wrap(wrapper.wrap(query))(tail)
-      }
-
     val typesMap = new mutable.HashMap[String, __Type]()
     typesMap.sizeHint(rootType.types.size + introspectionRootType.types.size + 2)
     typesMap ++= rootType.types
@@ -138,7 +128,10 @@ object Introspector extends IntrospectionDerivation {
 
     val step = introWrappers match {
       case Nil => executionSchema.resolve(resolver)
-      case ws  => QueryStep(ZQuery.fromZIONow(wrap(Exit.succeed(resolver))(ws).map(executionSchema.resolve)))
+      case ws  =>
+        val introspection =
+          ws.foldLeft[ZIO[R, ExecutionError, __Introspection]](Exit.succeed(resolver))((query, w) => w.wrap(query))
+        QueryStep(ZQuery.fromZIONow(introspection.map(executionSchema.resolve)))
     }
 
     RootSchema(Operation(executionSchema.toType_(), step), None, None)

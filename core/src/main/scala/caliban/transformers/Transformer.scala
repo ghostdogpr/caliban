@@ -225,7 +225,7 @@ object Transformer {
      * A transformer that allows excluding fields from input types.
      *
      * {{{
-     *   ExcludeField(
+     *   ExcludeInputField(
      *     "TypeAInput" -> "foo",
      *     "TypeBInput" -> "bar",
      *   )
