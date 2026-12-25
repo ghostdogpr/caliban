@@ -4,7 +4,6 @@ import caliban.schema.Annotations.{ GQLInterface, GQLName }
 import caliban.schema.Schema.auto.*
 import zio.*
 import zio.test.*
-import zio.test.Assertion.*
 
 object Scala3SpecificSpec extends ZIOSpecDefault {
 

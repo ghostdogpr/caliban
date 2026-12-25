@@ -1,30 +1,14 @@
 package caliban.schema
 
-import caliban.introspection.adt.{ __Field, __Type, __TypeKind }
+import caliban.TestUtils.InvalidSchemas.Object.{
+  avesObject => aves,
+  mammaliaObject => mammalia,
+  speciesInterface => species
+}
+import caliban.introspection.adt.{ __Type, __TypeKind }
 import zio.test._
 
 object TypesSpec extends ZIOSpecDefault {
-
-  private val species: __Type = Types.makeInterface(
-    name = Some("Species"),
-    description = None,
-    fields = () => List(__Field("name", None, _ => Nil, () => Types.string.nonNull)),
-    subTypes = Nil
-  )
-
-  private val mammalia: __Type = __Type(
-    kind = __TypeKind.OBJECT,
-    name = Some("Mammalia"),
-    interfaces = () => Some(List(species)),
-    fields = _ => Some(List(__Field("name", None, _ => Nil, () => Types.string.nonNull)))
-  )
-
-  private val aves: __Type = __Type(
-    kind = __TypeKind.OBJECT,
-    name = Some("Aves"),
-    interfaces = () => Some(List(species)),
-    fields = _ => Some(List(__Field("name", None, _ => Nil, () => Types.string.nonNull)))
-  )
 
   override def spec = suite("TypesSpec")(
     suite("unify")(

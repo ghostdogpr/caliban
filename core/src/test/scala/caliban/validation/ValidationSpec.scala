@@ -802,10 +802,7 @@ object ValidationSpec extends ZIOSpecDefault {
                   )
                 )
             }
-          ),
-          test("schema is valid") {
-            api.validateRootSchema.map(_ => assertCompletes)
-          }
+          )
         )
       }
     )

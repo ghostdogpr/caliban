@@ -8,32 +8,29 @@ import caliban.schema.ArgBuilder.auto._
 import caliban.tools.SchemaComparison.compareDocuments
 import caliban.tools.SchemaComparisonChange.Target
 import zio.ZIO
-import zio.test.Assertion._
 import zio.test._
 
 object SchemaComparisonSpec extends ZIOSpecDefault {
+
+  private def diff(schema1: String, schema2: String): Either[CalibanError.ParsingError, List[SchemaComparisonChange]] =
+    for {
+      s1 <- Parser.parseQuery(schema1)
+      s2 <- Parser.parseQuery(schema2)
+    } yield compareDocuments(s1, s2)
 
   def compare(
     schema1: String,
     schema2: String,
     expected: List[String]
   ): Either[CalibanError.ParsingError, TestResult] =
-    for {
-      s1  <- Parser.parseQuery(schema1)
-      s2  <- Parser.parseQuery(schema2)
-      diff = compareDocuments(s1, s2)
-    } yield assertTrue(diff.map(_.toString) == expected)
+    diff(schema1, schema2).map(changes => assertTrue(changes.map(_.toString) == expected))
 
   def compareChanges(
     schema1: String,
     schema2: String,
     expected: List[SchemaComparisonChange]
   ): Either[CalibanError.ParsingError, TestResult] =
-    for {
-      s1  <- Parser.parseQuery(schema1)
-      s2  <- Parser.parseQuery(schema2)
-      diff = compareDocuments(s1, s2)
-    } yield assertTrue(diff == expected)
+    diff(schema1, schema2).map(changes => assertTrue(changes == expected))
 
   override def spec =
     suite("SchemaComparisonSpec")(
@@ -177,11 +174,7 @@ object SchemaComparisonSpec extends ZIOSpecDefault {
           }
             |""".stripMargin
 
-        for {
-          s1  <- Parser.parseQuery(schema1)
-          s2  <- Parser.parseQuery(schema2)
-          diff = compareDocuments(s1, s2)
-        } yield assert(diff)(hasFirst(hasField("breaking", _.breaking, equalTo(false))))
+        diff(schema1, schema2).map(changes => assertTrue(changes.map(_.breaking) == List(false)))
       },
       test("non-optional argument added") {
         val schema1: String =
@@ -199,11 +192,7 @@ object SchemaComparisonSpec extends ZIOSpecDefault {
           }
             |""".stripMargin
 
-        for {
-          s1  <- Parser.parseQuery(schema1)
-          s2  <- Parser.parseQuery(schema2)
-          diff = compareDocuments(s1, s2)
-        } yield assert(diff)(hasFirst(hasField("breaking", _.breaking, equalTo(true))))
+        diff(schema1, schema2).map(changes => assertTrue(changes.map(_.breaking) == List(true)))
       },
       test("deprecated") {
         val schema1: String =

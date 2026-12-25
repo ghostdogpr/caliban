@@ -3,7 +3,7 @@ package caliban.federation.v2x
 import caliban.federation.EntityResolver
 import caliban.{ graphQL, GraphQL, RootResolver }
 import caliban.schema.{ ArgBuilder, Extended, Schema }
-import zio.{ Random, UIO, ZIO }
+import zio.{ Random, UIO }
 
 import java.util.UUID
 
@@ -40,40 +40,25 @@ private[v2x] object Fixture2_12 {
     id: String
   )
 
-  case class Post(
-    id: UUID,
-    author: User
-  )
-
-  case class PostsByUserArgs(id: UUID)
-
   case class UserByIdArgs(id: String)
 
   case class Query(
-    @GQLCacheTag("profile") user: UIO[Extended[User]],
-    @GQLCacheTag("users-list") users: UIO[List[User]],
-    @GQLCacheTag("posts-user-{$args.userId}") postsByUser: PostsByUserArgs => UIO[List[Post]]
+    @GQLCacheTag("profile") user: UIO[Extended[User]]
   )
 
-  implicit val userSchema: Schema[Any, User]                      = Schema.gen
-  implicit val userByIdArgsSchema: Schema[Any, UserByIdArgs]      = Schema.gen
-  implicit val postSchema: Schema[Any, Post]                      = Schema.gen
-  implicit val postsByUserSchema: Schema[Any, PostsByUserArgs]    = Schema.gen
-  implicit val userByIdArgBuilder: ArgBuilder[UserByIdArgs]       = ArgBuilder.gen
-  implicit val postsByUserArgBuilder: ArgBuilder[PostsByUserArgs] = ArgBuilder.gen
-  implicit val querySchema: Schema[Any, Query]                    = Schema.gen
+  implicit val userSchema: Schema[Any, User]                 = Schema.gen
+  implicit val userByIdArgsSchema: Schema[Any, UserByIdArgs] = Schema.gen
+  implicit val userByIdArgBuilder: ArgBuilder[UserByIdArgs]  = ArgBuilder.gen
+  implicit val querySchema: Schema[Any, Query]               = Schema.gen
 
-  private val randomUser             = Random.nextUUID.map(_.toString).map(User.apply)
-  private def randomPost(user: User) = Random.nextUUID.map(Post(_, user))
+  private val randomUser = Random.nextUUID.map(_.toString).map(User.apply)
 
   val userMap = List(User("1"), User("2")).map(u => u.id -> u).toMap
 
   val api = graphQL(
     RootResolver(
       Query(
-        user = randomUser.map(cacheField(_)(List("top-level-user"))),
-        users = ZIO.collectAll(List.fill(3)(randomUser)),
-        postsByUser = _ => randomUser.flatMap(user => ZIO.collectAll(List.fill(3)(randomPost(user))))
+        user = randomUser.map(cacheField(_)(List("top-level-user")))
       )
     )
   )

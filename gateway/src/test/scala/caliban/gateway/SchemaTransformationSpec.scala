@@ -81,6 +81,15 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
       .flatMap(_.arguments.get("field"))
       .collect { case StringValue(value) => value.replaceAll("\\s", "") }
 
+  private def renameContexts(schema: String, transformations: SchemaTransformation*) = {
+    val subgraph = Subgraph.federation("contexts", unreachableEndpoint, schema)
+    for {
+      baseline  <- Gateway.compose(subgraph).interpreter.exit
+      renamed   <- Gateway.compose(subgraph.transform(transformations: _*)).interpreter.exit
+      selectors <- transformedContextSelectors(schema, transformations.toList)
+    } yield (baseline, renamed, selectors)
+  }
+
   def spec = suite("SchemaTransformationSpec")(
     test("rewrites context selections through field and type renames") {
       val schema          =
@@ -98,11 +107,10 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
         SchemaTransformation.renameField("User", "currency", "money")
       )
       for {
-        remote    <- stub("""{"data":{"user":null}}""")
         runtime   <- Gateway
                        .compose(
                          Subgraph
-                           .federation("users", remote.endpoint, schema)
+                           .federation("users", unreachableEndpoint, schema)
                            .transform(transformations: _*)
                        )
                        .interpreter
@@ -111,7 +119,7 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
       } yield assertTrue(selectors == List("$userContext{...onMember{money}}"))
     },
     test("rewrites shared context fields using concrete interface implementations") {
-      val schema          =
+      val schema =
         s"""
            |$contextPreamble
            |type Query { a: A b: B }
@@ -120,23 +128,19 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
            |type C implements B { currency: String! tx: Tx }
            |type Tx @key(fields: "id") { id: ID! amount(currency: String @fromContext(field: "$$ctx { currency }")): Int! }
            |""".stripMargin
-      val transformations = List(SchemaTransformation.renameField("A", "currency", "money"))
-      for {
-        remote    <- stub("""{"data":{"a":null}}""")
-        baseline  <- Gateway.compose(Subgraph.federation("contexts", remote.endpoint, schema)).interpreter.exit
-        renamed   <- Gateway
-                       .compose(Subgraph.federation("contexts", remote.endpoint, schema).transform(transformations: _*))
-                       .interpreter
-                       .exit
-        selectors <- transformedContextSelectors(schema, transformations)
-      } yield assertTrue(
-        baseline.isSuccess,
-        renamed.isSuccess,
-        selectors == List("$ctx{...onA{money}...onC{currency}}")
-      )
+      renameContexts(
+        schema,
+        SchemaTransformation.renameField("A", "currency", "money")
+      ).map { case (baseline, renamed, selectors) =>
+        assertTrue(
+          baseline.isSuccess,
+          renamed.isSuccess,
+          selectors == List("$ctx{...onA{money}...onC{currency}}")
+        )
+      }
     },
     test("keeps mixed context selections flat when parent field renames differ") {
-      val schema          =
+      val schema =
         s"""
            |$contextPreamble
            |type Query { a: A c: C }
@@ -147,27 +151,21 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
            | amount(currency: String @fromContext(field: "$$ctx { currency ... on A { tx { id } } }")): Int!
            |}
            |""".stripMargin
-      val transformations = List(
+      renameContexts(
+        schema,
         SchemaTransformation.renameType("A", "Member"),
         SchemaTransformation.renameField("A", "currency", "money"),
         SchemaTransformation.renameField("A", "tx", "transaction")
-      )
-      for {
-        remote    <- stub("""{"data":{"a":null}}""")
-        baseline  <- compositionDiagnostics(Gateway.compose(Subgraph.federation("contexts", remote.endpoint, schema)))
-        renamed   <-
-          compositionDiagnostics(
-            Gateway.compose(Subgraph.federation("contexts", remote.endpoint, schema).transform(transformations: _*))
-          )
-        selectors <- transformedContextSelectors(schema, transformations)
-      } yield assertTrue(
-        selectors == List("$ctx{...onMember{money}...onC{currency}...onMember{transaction{id}}}"),
-        baseline.exists(_.contains("the context selection resolves to multiple fields")),
-        renamed == baseline
-      )
+      ).map { case (baseline, renamed, selectors) =>
+        assertTrue(
+          selectors == List("$ctx{...onMember{money}...onC{currency}...onMember{transaction{id}}}"),
+          buildDiagnostics(baseline).exists(_.contains("the context selection resolves to multiple fields")),
+          buildDiagnostics(renamed) == buildDiagnostics(baseline)
+        )
+      }
     },
     test("preserves flat context fragments for a union through renames") {
-      val schema          =
+      val schema =
         s"""
            |$contextPreamble
            |type Query { wallet: Wallet }
@@ -179,23 +177,17 @@ object SchemaTransformationSpec extends ZIOSpecDefault {
            | amount(currency: String @fromContext(field: "$$ctx ... on User { currency } ... on Account { currency }")): Int!
            |}
            |""".stripMargin
-      val transformations = List(
+      renameContexts(
+        schema,
         SchemaTransformation.renameType("User", "Member"),
         SchemaTransformation.renameField("User", "currency", "money")
-      )
-      for {
-        remote    <- stub("""{"data":{"wallet":null}}""")
-        baseline  <- Gateway.compose(Subgraph.federation("contexts", remote.endpoint, schema)).interpreter.exit
-        renamed   <- Gateway
-                       .compose(Subgraph.federation("contexts", remote.endpoint, schema).transform(transformations: _*))
-                       .interpreter
-                       .exit
-        selectors <- transformedContextSelectors(schema, transformations)
-      } yield assertTrue(
-        baseline.isSuccess,
-        renamed.isSuccess,
-        selectors == List("$ctx{...onMember{money}...onAccount{currency}}")
-      )
+      ).map { case (baseline, renamed, selectors) =>
+        assertTrue(
+          baseline.isSuccess,
+          renamed.isSuccess,
+          selectors == List("$ctx{...onMember{money}...onAccount{currency}}")
+        )
+      }
     },
     test("rewrites list-size slicing arguments and nested sized fields through renames") {
       val schema =

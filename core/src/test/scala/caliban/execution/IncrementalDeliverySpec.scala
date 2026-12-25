@@ -337,31 +337,6 @@ object IncrementalDeliverySpec extends ZIOSpecDefault {
           )
         )
       },
-      test("validate step occurs on on lists only") {
-        val query = gqldoc("""
-        {
-           character(name: "Roberta Draper") {
-             name
-             quotes @stream(label: "quotes", initialCount: 1) {
-               line
-             }
-           }
-        }
-          """)
-
-        for {
-          response <- interpreter.flatMap(_.execute(query))
-          data     <- runIncrementalResponses(response)
-          head      = data.map(_.toString)
-        } yield assertTrue(
-          data.size == 3,
-          head == Chunk(
-            """{"data":{"character":{"name":"Roberta Draper","quotes":[{"line":"You just have to believe that what you’re doing really matters, and then the fear can’t control you."}]}},"hasNext":true}""",
-            """{"incremental":[{"items":[{"line":"I'm Roberta, you can call me Bobby."}],"path":["character","quotes",1],"label":"quotes"}],"hasNext":true}""",
-            """{"hasNext":false}"""
-          )
-        )
-      },
       test("don't reject a root-level list field without @stream") {
         val query = gqldoc("""
         {

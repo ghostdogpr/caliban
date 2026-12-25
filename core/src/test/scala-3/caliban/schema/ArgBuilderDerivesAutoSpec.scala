@@ -10,7 +10,6 @@ import caliban.schema.Annotations.{ GQLDescription, GQLDirective, GQLOneOfInput 
 import caliban.schema.ArgBuilder.*
 import zio.ZIO
 import zio.test.*
-import zio.test.Assertion.*
 
 object ArgBuilderDerivesAutoSpec extends ZIOSpecDefault {
   def spec = suite("ArgBuilderDerivesAutoSpec")(
@@ -98,7 +97,6 @@ object ArgBuilderDerivesAutoSpec extends ZIOSpecDefault {
 
           val api: GraphQL[Any] = graphQL(RootResolver(Queries(_ => "", _ => "")))
 
-          println(api.render)
           assertTrue(api.render == expected)
         },
         test("successfully validates and executes") {
@@ -128,7 +126,7 @@ object ArgBuilderDerivesAutoSpec extends ZIOSpecDefault {
           ZIO.foldLeft(cases)(assertCompletes) { case (acc, (query, expected)) =>
             api.interpreter
               .flatMap(_.execute(query, variables = Map("args" -> ObjectValue(Map("intValue" -> IntValue(42))))))
-              .map(response => assertTrue(response.data.toString == expected))
+              .map(response => acc && assertTrue(response.data.toString == expected))
           }
         }
       )

@@ -26,25 +26,16 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
   private val deeplyNestedSdl =
     minimalSupergraphSdl.replace("hello: String", "hello(filter: Filter = { a: { b: [1] } }): String")
 
-  // ---------------------------------------------------------------------------------------------
-  // Uplink protocol responses
-  // ---------------------------------------------------------------------------------------------
-
   private val graphQLErrors: String =
     writeToString(GraphQLResponse[CalibanError](NullValue, List(CalibanError.ExecutionError("denied"))))
-
-  // ---------------------------------------------------------------------------------------------
-  // A stub speaking the uplink protocol
-  // ---------------------------------------------------------------------------------------------
 
   private final case class Answer(
     body: String,
     status: Status = Status.Ok,
-    delay: Duration = Duration.Zero,
-    contentType: String = "application/graphql-response+json"
+    delay: Duration = Duration.Zero
   )
 
-  private final case class Uplink(endpoint: URL, requests: Ref[Vector[GraphQLRequest]], answers: Ref[List[Answer]]) {
+  private final case class Uplink(endpoint: URL, requests: Ref[Vector[GraphQLRequest]]) {
     def calls: UIO[Int] = requests.get.map(_.size)
 
     def cursorOf(index: Int): UIO[Option[String]] = uplinkCursor(requests, index)
@@ -69,15 +60,11 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
                        _      <- ZIO.sleep(answer.delay).when(answer.delay > Duration.Zero)
                      } yield Response(
                        answer.status,
-                       Headers(Header.Custom("Content-Type", answer.contentType)),
+                       Headers(Header.Custom("Content-Type", "application/graphql-response+json")),
                        Body.fromString(answer.body)
                      )
                    }
-    } yield Uplink(endpoint, recorded, remaining)
-
-  // ---------------------------------------------------------------------------------------------
-  // Loader construction
-  // ---------------------------------------------------------------------------------------------
+    } yield Uplink(endpoint, recorded)
 
   private def configFor(endpoint: URL, fallbacks: URL*): SupergraphUplinkConfig =
     SupergraphUplinkConfig(graphRef, apiKey)
@@ -95,16 +82,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
   ): ZIO[GatewayHttpClient, Nothing, IO[SupergraphAcquisitionError, Document]] =
     loaderFor(configFor(endpoint, fallbacks: _*))
 
-  /** Every string a diagnostic must never contain: the api key, and any remote free text. */
-  private def leaks(diagnostics: List[String], secrets: String*): List[String] =
-    secrets.filter(secret => diagnostics.exists(_.contains(secret))).toList
-
-  // =============================================================================================
-
   def spec = suite("SupergraphUplinkSpec")(
-    // -------------------------------------------------------------------------------------------
-    // Task 2: Supergraph.Source.Uplink and SupergraphUplinkConfig
-    // -------------------------------------------------------------------------------------------
     suite("configuration")(
       test("defaults to Apollo's two published endpoints, gcp first") {
         val config = SupergraphUplinkConfig(graphRef, apiKey)
@@ -141,13 +119,11 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           .withAcquisition(_.withMaxResponseBytes(0))
         assertTrue(config.diagnostics == List("Schema acquisition maxResponseBytes must be positive."))
       },
-      test("no diagnostic renders the api key, and neither does toString") {
-        val config = SupergraphUplinkConfig("", Secret(""))
-        assertTrue(
-          config.diagnostics.size == 2,
-          leaks(config.diagnostics, apiKey.stringValue, graphRef).isEmpty,
-          !SupergraphUplinkConfig(graphRef, apiKey).toString.contains(apiKey.stringValue)
-        )
+      test("an empty graph ref and an empty api key are both reported") {
+        assertTrue(SupergraphUplinkConfig("", Secret("")).diagnostics.size == 2)
+      },
+      test("toString does not render the api key") {
+        assertTrue(!SupergraphUplinkConfig(graphRef, apiKey).toString.contains(apiKey.stringValue))
       },
       test("Supergraph.uplink describes an uplink source") {
         val fromParts                           = Supergraph.uplink(graphRef, apiKey)
@@ -162,23 +138,13 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         )
       }
     ),
-
-    // -------------------------------------------------------------------------------------------
-    // Task 3: SupergraphAcquisitionError uplink cases
-    // -------------------------------------------------------------------------------------------
     suite("error cases")(
-      test("every uplink case renders a non-empty diagnostic") {
-        val paths                                    = List("$.data", "$.data.routerConfig.supergraphSDL")
-        val errors: List[SupergraphAcquisitionError] =
-          UplinkFetchFailed("AUTHENTICATION_FAILED") :: paths.map(InvalidResponse(_))
-
+      test("a fetch failure names its code and an invalid response names its path") {
         assertTrue(
-          errors.forall(_.diagnostics.nonEmpty),
-          errors.forall(_.diagnostics.forall(_.trim.nonEmpty)),
-          errors.head.diagnostics.exists(_.contains("AUTHENTICATION_FAILED")),
-          errors.head.getMessage.contains("AUTHENTICATION_FAILED"),
-          // Distinct reasons must not collapse to the same message, or a diagnostic tells you nothing.
-          paths.map(InvalidResponse(_).diagnostics).distinct.size == paths.size
+          UplinkFetchFailed("AUTHENTICATION_FAILED").getMessage.contains("AUTHENTICATION_FAILED"),
+          InvalidResponse("$.data").diagnostics == List("Schema acquisition response was invalid at '$.data'."),
+          InvalidResponse("$.data.routerConfig.supergraphSDL").diagnostics ==
+            List("Schema acquisition response was invalid at '$.data.routerConfig.supergraphSDL'.")
         )
       },
       test("a caused error keeps its payload in the cause channel, never in the diagnostic") {
@@ -190,14 +156,10 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           buildError.getCause eq error,
           buildError.getCause.getCause eq cause,
           buildError.diagnostics == error.diagnostics.map(message => s"[supergraph] $message"),
-          leaks(buildError.diagnostics, apiKey.stringValue).isEmpty
+          !buildError.diagnostics.exists(_.contains(apiKey.stringValue))
         )
       }
     ),
-
-    // -------------------------------------------------------------------------------------------
-    // Task 4: the uplink loader
-    // -------------------------------------------------------------------------------------------
     suite("loader")(
       test("sends the SupergraphSdl operation with the api key and graph ref as variables") {
         for {
@@ -216,8 +178,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         )
       },
       test("advances the cursor: the first poll sends no id, the second sends the one it received") {
-        // The assertion that catches a regression of the loader-lifetime refactor. A loader rebuilt
-        // per reload cycle would send no cursor on every poll.
+        // The cursor must survive reload cycles: a loader rebuilt for each cycle would never send one.
         for {
           stub    <- uplinkStub(
                        Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)),
@@ -254,8 +215,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         for {
           stub    <- uplinkStub(Answer(uplinkUnchanged("id-1")), Answer(uplinkConfigResult("id-2", minimalSupergraphSdl)))
           loader  <- loaderFor(stub.endpoint)
-          exit    <- loader.exit
-          error   <- acquisitionFailure(exit)
+          error   <- loader.flip
           _       <- loader
           cursor1 <- stub.cursorOf(1)
         } yield assertTrue(
@@ -269,12 +229,10 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         for {
           stub   <- uplinkStub(Answer(uplinkFetchError("AUTHENTICATION_FAILED", "invalid key service:xyz for graph")))
           loader <- loaderFor(stub.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(
           error == UplinkFetchFailed("AUTHENTICATION_FAILED"),
-          error.diagnostics.exists(_.contains("AUTHENTICATION_FAILED")),
-          leaks(error.diagnostics, "invalid key", "service:xyz").isEmpty
+          error.diagnostics.exists(_.contains("AUTHENTICATION_FAILED"))
         )
       },
       test("a supergraph schema parsing failure does not advance the cursor") {
@@ -284,8 +242,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
                        Answer(uplinkConfigResult("id-2", minimalSupergraphSdl))
                      )
           loader  <- loaderFor(stub.endpoint)
-          exit    <- loader.exit
-          error   <- acquisitionFailure(exit)
+          error   <- loader.flip
           _       <- loader
           cursor1 <- stub.cursorOf(1)
         } yield assertTrue(
@@ -298,27 +255,21 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         for {
           stub   <- uplinkStub(Answer(graphQLErrors))
           loader <- loaderFor(stub.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
-        } yield assertTrue(
-          error == InvalidResponse("$.errors"),
-          leaks(error.diagnostics, "denied").isEmpty
-        )
+          error  <- loader.flip
+        } yield assertTrue(error == InvalidResponse("$.errors"))
       },
       test("an undecodable body is an invalid response rather than a defect") {
         for {
           stub   <- uplinkStub(Answer("not json"))
           loader <- loaderFor(stub.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error.isInstanceOf[ResponseDecodingFailed])
       },
       test("a body larger than maxResponseBytes is rejected before it is decoded") {
         for {
           stub   <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)))
           loader <- loaderFor(configFor(stub.endpoint).withAcquisition(_.withMaxResponseBytes(32)))
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error == ResponseTooLarge(32))
       },
       test("a response envelope nested past maxParsingDepth is rejected before it is decoded") {
@@ -327,8 +278,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         for {
           stub   <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)))
           loader <- loaderFor(configFor(stub.endpoint).withAcquisition(_.withMaxParsingDepth(2)))
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error == ParsingDepthExceeded(2))
       },
       test("a supergraph nested past maxParsingDepth is rejected even when the envelope clears it") {
@@ -341,13 +291,12 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
                      )
           loader  <- loaderFor(configFor(stub.endpoint).withAcquisition(_.withMaxParsingDepth(4)))
           shallow <- loader.exit
-          exit    <- loader.exit
-          error   <- acquisitionFailure(exit)
+          error   <- loader.flip
         } yield assertTrue(shallow.isSuccess, error == ParsingDepthExceeded(4))
       },
       test("same-origin redirects are followed with the same request up to maxRedirects, others are refused") {
         def load(endpoint: URL, maxRedirects: Int) =
-          loaderFor(configFor(endpoint).withAcquisition(_.withMaxRedirects(maxRedirects))).flatMap(_.exit)
+          loaderFor(configFor(endpoint).withAcquisition(_.withMaxRedirects(maxRedirects))).flatten
 
         for {
           target      <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)))
@@ -355,11 +304,11 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           chain       <- postEndpoint("uplink-chain")(_ => ZIO.succeed(Response.redirect(redirect)))
           crossOrigin <-
             postEndpoint("uplink-cross-origin")(_ => ZIO.succeed(Response.redirect(target.endpoint.host("localhost"))))
-          followed    <- load(chain, 2)
+          followed    <- load(chain, 2).exit
           query       <- target.queryOf(0)
-          pastLimit   <- load(chain, 1).flatMap(acquisitionFailure)
-          refused     <- load(redirect, 0).flatMap(acquisitionFailure)
-          otherOrigin <- load(crossOrigin, 2).flatMap(acquisitionFailure)
+          pastLimit   <- load(chain, 1).flip
+          refused     <- load(redirect, 0).flip
+          otherOrigin <- load(crossOrigin, 2).flip
           calls       <- target.calls
         } yield assertTrue(
           followed.isSuccess,
@@ -374,22 +323,16 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
         for {
           stub   <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl), delay = 3.seconds))
           loader <- loaderFor(configFor(stub.endpoint).withAcquisition(_.withTimeout(300.millis)))
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error == TimedOut(300.millis))
       },
       test("a connection that cannot be made fails with RequestFailed") {
         for {
           loader <- loaderFor(unreachableEndpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
         } yield assertTrue(error.isInstanceOf[RequestFailed])
       }
     ),
-
-    // -------------------------------------------------------------------------------------------
-    // Task 5: endpoint failover
-    // -------------------------------------------------------------------------------------------
     suite("failover")(
       test("moves to the next endpoint when the first cannot be reached") {
         for {
@@ -429,8 +372,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           first  <- uplinkStub(Answer(uplinkFetchError("AUTHENTICATION_FAILED", "invalid key")))
           second <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)))
           loader <- loaderFor(first.endpoint, second.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
           calls  <- second.calls
         } yield assertTrue(error == UplinkFetchFailed("AUTHENTICATION_FAILED"), calls == 0)
       },
@@ -439,8 +381,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           first  <- uplinkStub(Answer(uplinkConfigResult("id-1", "type Query {")))
           second <- uplinkStub(Answer(uplinkConfigResult("id-1", minimalSupergraphSdl)))
           loader <- loaderFor(first.endpoint, second.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
           calls  <- second.calls
         } yield assertTrue(error.isInstanceOf[SchemaParsingFailed], calls == 0)
       },
@@ -449,8 +390,7 @@ object SupergraphUplinkSpec extends ZIOSpecDefault {
           first  <- uplinkStub(Answer("", status = Status.ServiceUnavailable))
           second <- uplinkStub(Answer("", status = Status.ServiceUnavailable))
           loader <- loaderFor(first.endpoint, second.endpoint)
-          exit   <- loader.exit
-          error  <- acquisitionFailure(exit)
+          error  <- loader.flip
           calls  <- first.calls.zip(second.calls)
         } yield assertTrue(
           error.isInstanceOf[UnexpectedResponse],

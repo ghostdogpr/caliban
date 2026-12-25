@@ -37,6 +37,37 @@ object SubscriptionSpec extends ZIOSpecDefault {
       case _                                            => ZIO.unit
     }
 
+  private def sendFragments(channel: WebSocketChannel, parts: List[String]): Task[Unit] =
+    ZIO.foreachDiscard(parts.zipWithIndex) { case (part, index) =>
+      val last  = index == parts.size - 1
+      val frame =
+        if (index == 0) WebSocketFrame.Text(part, last)
+        else WebSocketFrame.Continuation(Chunk.fromArray(part.getBytes(UTF_8)), last)
+      channel.send(ChannelEvent.Read(frame))
+    }
+
+  private def streamChangedProducts(endpoint: URL, reviews: Stub) = {
+    val products =
+      productsFederationSchema.replace("{ query: Query }", "{ query: Query subscription: Subscription }") +
+        " type Subscription { changed: Product }"
+    Gateway
+      .compose(
+        Subgraph.federation("products", endpoint, products, sseConfig),
+        Subgraph.federation("reviews", reviews.endpoint, reviewsFederationSchema)
+      )
+      .interpreter
+      .flatMap(
+        _.executeStream(GraphQLRequest(query = Some("subscription { changed { name reviews { body } } }"))).runCollect
+      )
+  }
+
+  private def quickSse(interpreter: GraphQLInterpreter[Any, CalibanError], query: String) =
+    QuickAdapter(interpreter).handlers.api.runZIO(
+      Request
+        .post(URL.empty, Body.fromString(s"""{"query":"$query"}""").contentType(MediaType.application.json))
+        .addHeader(Header.Custom("Accept", "text/event-stream"))
+    )
+
   def spec = suite("SubscriptionSpec")(
     test("envelope errors retain public fields while terminal failures retain identity") {
       val failure  = SubscriptionTermination.Reload
@@ -222,13 +253,7 @@ object SubscriptionSpec extends ZIOSpecDefault {
             (seen, hooks) = recorded
             endpoint     <- socketEndpoint("subscription-ws-size")(channel =>
                               acknowledgeThen(channel) { case "subscribe" =>
-                                ZIO.foreachDiscard(parts.zipWithIndex) { case (part, index) =>
-                                  val last  = index == parts.size - 1
-                                  val frame =
-                                    if (index == 0) WebSocketFrame.Text(part, last)
-                                    else WebSocketFrame.Continuation(Chunk.fromArray(part.getBytes(UTF_8)), last)
-                                  channel.send(ChannelEvent.Read(frame))
-                                }
+                                sendFragments(channel, parts)
                               }
                             )
             config        = RemoteGraphQLConfig.default.withExecution(_.withMaxResponseBytes(128))
@@ -282,17 +307,10 @@ object SubscriptionSpec extends ZIOSpecDefault {
         endpoint <- socketEndpoint("subscription-ws-pong")(channel =>
                       acknowledgeThen(channel) {
                         case "subscribe" =>
-                          val parts = """{"type":"next","id":"1","payload":{"data":{"event":1}}}""".grouped(8).toList
-                          ZIO.foreachDiscard(parts.zipWithIndex) { case (part, index) =>
-                            val frame =
-                              if (index == 0) WebSocketFrame.Text(part, false)
-                              else
-                                WebSocketFrame.Continuation(
-                                  Chunk.fromArray(part.getBytes(UTF_8)),
-                                  index == parts.size - 1
-                                )
-                            channel.send(ChannelEvent.Read(frame))
-                          }
+                          sendFragments(
+                            channel,
+                            """{"type":"next","id":"1","payload":{"data":{"event":1}}}""".grouped(8).toList
+                          )
                         case "ping"      => ping.succeed(()).unit
                       }
                     )
@@ -660,23 +678,12 @@ object SubscriptionSpec extends ZIOSpecDefault {
       )
     },
     test("null federated event data completes the nullable root field like a federated query") {
-      val products =
-        productsFederationSchema.replace("{ query: Query }", "{ query: Query subscription: Subscription }") +
-          " type Subscription { changed: Product }"
-      val body     =
+      val body =
         "event: next\ndata: {\"data\":null,\"errors\":[{\"message\":\"failed\",\"path\":[\"changed\"]}]}\n\nevent: complete\n\n"
       for {
         endpoint <- sseEndpoint(body)
         reviews  <- stub("""{"data":{"_entities":[]}}""")
-        runtime  <- Gateway
-                      .compose(
-                        Subgraph.federation("products", endpoint, products, sseConfig),
-                        Subgraph.federation("reviews", reviews.endpoint, reviewsFederationSchema)
-                      )
-                      .interpreter
-        events   <- runtime
-                      .executeStream(GraphQLRequest(query = Some("subscription { changed { name reviews { body } } }")))
-                      .runCollect
+        events   <- streamChangedProducts(endpoint, reviews)
       } yield assertTrue(
         events.size == 1,
         events.head.data == ResponseValue.ObjectValue(List("changed" -> Value.NullValue)),
@@ -684,10 +691,7 @@ object SubscriptionSpec extends ZIOSpecDefault {
       )
     },
     test("hydrates every source event with fresh entity results") {
-      val products =
-        productsFederationSchema.replace("{ query: Query }", "{ query: Query subscription: Subscription }") +
-          " type Subscription { changed: Product }"
-      val body     = List("first", "second")
+      val body = List("first", "second")
         .map(name =>
           "event: next\ndata: " + s"""{"data":{"changed":{"_caliban_gateway_typename":"Product","_caliban_gateway_key":"1","name":"$name"}}}""" + "\n\n"
         )
@@ -699,15 +703,7 @@ object SubscriptionSpec extends ZIOSpecDefault {
             """{"data":{"_entities":[{"reviews":[{"body":"one"}]}]}}""",
             """{"data":{"_entities":[{"reviews":[{"body":"two"}]}]}}"""
           )
-        runtime  <- Gateway
-                      .compose(
-                        Subgraph.federation("products", endpoint, products, sseConfig),
-                        Subgraph.federation("reviews", reviews.endpoint, reviewsFederationSchema)
-                      )
-                      .interpreter
-        events   <- runtime
-                      .executeStream(GraphQLRequest(query = Some("subscription { changed { name reviews { body } } }")))
-                      .runCollect
+        events   <- streamChangedProducts(endpoint, reviews)
         sent     <- reviews.requests.get
       } yield assertTrue(
         events.size == 2,
@@ -737,7 +733,6 @@ object SubscriptionSpec extends ZIOSpecDefault {
                           )
                         )
                       )
-                      .withSubscription(_ => RemoteSubscriptionConfig.default)
         runtime  <- remoteGateway(endpoint, subscriptionSchema, config).interpreter
         exit     <- runtime.executeStream(request).runDrain.exit
         error     = exit.causeOption.flatMap(_.failureOption).collect { case e: CalibanError.ExecutionError => e }
@@ -778,14 +773,7 @@ object SubscriptionSpec extends ZIOSpecDefault {
             def executeRequest(request: GraphQLRequest)(implicit trace: Trace) = ZIO.succeed(response)
           }
           for {
-            result <- QuickAdapter(interpreter).handlers.api.runZIO(
-                        Request
-                          .post(
-                            URL.empty,
-                            Body.fromString("""{"query":"{ event }"}""").contentType(MediaType.application.json)
-                          )
-                          .addHeader(Header.Custom("Accept", "text/event-stream"))
-                      )
+            result <- quickSse(interpreter, "{ event }")
             body   <- result.body.asString
           } yield assertTrue(
             result.headers.get(Header.ContentType).exists(_.mediaType.fullType == "multipart/mixed"),
@@ -798,17 +786,7 @@ object SubscriptionSpec extends ZIOSpecDefault {
     test("Quick SSE emits complete envelopes and a completion event, also when a wrapper rebuilds the response") {
       def sse(interpreter: GraphQLInterpreter[Any, CalibanError]) =
         for {
-          response <- QuickAdapter(interpreter).handlers.api
-                        .runZIO(
-                          Request
-                            .post(
-                              URL.empty,
-                              Body
-                                .fromString("""{"query":"subscription { event }"}""")
-                                .contentType(MediaType.application.json)
-                            )
-                            .addHeader(Header.Custom("Accept", "text/event-stream"))
-                        )
+          response <- quickSse(interpreter, "subscription { event }")
           body     <- response.body.asString
         } yield assertTrue(
           response.headers.get(Header.ContentType).exists(_.mediaType.fullType == "text/event-stream"),

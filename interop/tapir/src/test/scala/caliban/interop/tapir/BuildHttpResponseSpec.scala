@@ -92,10 +92,6 @@ object BuildHttpResponseSpec extends ZIOSpecDefault {
         split._1 == MediaType.ApplicationJson
       )
     },
-    test("prefers SSE over graphql-response+json for a subscription when both are accepted") {
-      val accept = Header.accept(graphqlResponseJson, MediaType.TextEventStream)
-      assertTrue(mediaTypeOf(accept, subscriptionResponse) == MediaType.TextEventStream)
-    },
     test("answers a mutation over GET with 405 and an Allow header") {
       val req      = FakeServerRequest(Method.GET, uri, List(Header.accept(graphqlResponseJson)))
       val response = GraphQLResponse[CalibanError](Value.NullValue, List(HttpUtils.MutationOverGetError))

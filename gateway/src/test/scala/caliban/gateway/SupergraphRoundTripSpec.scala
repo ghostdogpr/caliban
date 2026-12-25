@@ -6,7 +6,6 @@ import caliban.gateway.internal.composition.DirectiveComposition.FieldCoordinate
 import caliban.parsing.SourceMapper
 import caliban.parsing.adt.Document
 import caliban.rendering.DocumentRenderer
-import scala.collection.compat._
 import zio._
 import zio.test._
 

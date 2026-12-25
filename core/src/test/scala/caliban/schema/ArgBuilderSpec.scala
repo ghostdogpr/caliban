@@ -231,7 +231,8 @@ object ArgBuilderSpec extends ZIOSpecDefault {
           next: Option[RecursionTest]
         )
         implicit lazy val argBuilder: ArgBuilder[RecursionTest] = ArgBuilder.gen
-        assert(argBuilder)(Assertion.anything)
+        val input                                               = ObjectValue(Map("id" -> StringValue("a"), "next" -> ObjectValue(Map("id" -> StringValue("b")))))
+        assertTrue(argBuilder.build(input) == Right(RecursionTest("a", Some(RecursionTest("b", None)))))
       }
     ),
     suite("Maps")(

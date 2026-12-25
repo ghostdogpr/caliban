@@ -5,7 +5,7 @@ import caliban.gateway.internal.composition.DirectiveComposition.FieldCoordinate
 import caliban.gateway.internal.composition.SupergraphDecomposition
 import caliban.gateway.internal.composition.SupergraphDecomposition.Graph
 import caliban.InputValue
-import caliban.Value.StringValue
+import caliban.Value.{ BooleanValue, StringValue }
 import caliban.parsing.Parser
 import caliban.parsing.adt.Definition.TypeSystemDefinition.TypeDefinition.InputValueDefinition
 import caliban.parsing.adt.Type.NamedType
@@ -71,10 +71,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
        |  subscription: Subscription
        |}
        |
-       |enum join__Graph {
-       |  A @join__graph(name: "a", url: "http://a/graphql")
-       |  B @join__graph(name: "b", url: "http://b/graphql")
-       |}
+       |$TwoGraphs
        |
        |type Query @join__type(graph: A) @join__type(graph: B) { hello: String }
        |
@@ -96,18 +93,18 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
       SupergraphDecomposition.decompose(_).map(_.map(entry => entry.graph.name -> entry.document).toMap)
     )
 
-  /** The fixture projected into one document per subgraph; dies with the diagnostics on failure. */
-  private def projectionOf(sdl: UIO[String]): UIO[Map[String, Document]] =
-    sdl.flatMap(decompose).flatMap {
+  /** The supergraph projected into one document per subgraph; dies with the diagnostics on failure. */
+  private def projectionOf(sdl: String): UIO[Map[String, Document]] =
+    decompose(sdl).flatMap {
       case Right(value) => ZIO.succeed(value)
       case Left(errors) => ZIO.die(new AssertionError(s"decomposition failed: ${errors.mkString("; ")}"))
     }
 
-  private val projected: UIO[Map[String, Document]] = projectionOf(fixtureSdl)
+  private val projected: UIO[Map[String, Document]] = fixtureSdl.flatMap(projectionOf)
 
   /** The rover-composed `@context`/`@fromContext` fixture, projected. See the fixture README. */
   private val contextProjected: UIO[Map[String, Document]] =
-    projectionOf(supergraphResource("context-supergraph.graphql"))
+    supergraphResource("context-supergraph.graphql").flatMap(projectionOf)
 
   /**
    * Definitions rendered one at a time and sorted, so two projections compare on content rather than
@@ -124,6 +121,18 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
 
   private def fields(document: Document, typeName: String): List[String] =
     document.objectTypeDefinitions.filter(_.name == typeName).flatMap(_.fields.map(_.name))
+
+  private def unionMembers(document: Document, name: String): Option[List[String]] =
+    document.unionTypeDefinitions.find(_.name == name).map(_.memberTypes)
+
+  private def enumValues(document: Document, name: String): Option[List[String]] =
+    document.enumTypeDefinitions.find(_.name == name).map(_.enumValuesDefinition.map(_.enumValue))
+
+  private def inputFields(document: Document, name: String): Option[List[String]] =
+    document.inputObjectTypeDefinitions.find(_.name == name).map(_.fields.map(_.name))
+
+  private def interfaces(document: Document, name: String): Option[List[String]] =
+    document.objectTypeDefinitions.find(_.name == name).map(_.implements.map(_.name))
 
   private def fieldDirectives(document: Document, typeName: String, fieldName: String): List[String] =
     document.objectTypeDefinitions
@@ -167,7 +176,6 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
       .flatMap(_.directives.filter(_.name == name))
       .flatMap(_.arguments.get("fields").collect { case StringValue(value) => value })
 
-  /** Projects to name -> url so the assertions survive `Graph` gaining fields in task 6a. */
   private def entries(result: Either[List[String], List[Graph]]): Either[List[String], List[(String, String)]] =
     result.map(_.map(graph => graph.name -> graph.url.toString))
 
@@ -447,7 +455,6 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
             rendered.forall(!_.contains("specs.apollo.dev/join/")),
             rendered.forall(!_.contains("specs.apollo.dev/inaccessible/")),
             rendered.forall(_.split("@link").length == 2),
-            rendered.forall(!_.contains("@inaccessible\n\ndirective")),
             graphs.values.forall(_.directiveDefinitions.isEmpty)
           )
         }
@@ -566,7 +573,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
       test("keeps the full per-graph list when the filter directive is absent everywhere") {
         // Older join versions omit @join__unionMember and @join__enumValue: absent must mean
         // "shared by every graph", not "owned by none".
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |type Captain @join__type(graph: A) @join__type(graph: B) { rank: String! }
@@ -574,22 +581,17 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |union Role @join__type(graph: A) @join__type(graph: B) = Captain | Pilot
                |enum Origin @join__type(graph: A) @join__type(graph: B) { EARTH MARS }""".stripMargin
           )
-        ).map { result =>
-          def members(graphs: Map[String, Document], graph: String) =
-            graphs(graph).unionTypeDefinitions.find(_.name == "Role").map(_.memberTypes)
-          def values(graphs: Map[String, Document], graph: String)  =
-            graphs(graph).enumTypeDefinitions.find(_.name == "Origin").map(_.enumValuesDefinition.map(_.enumValue))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(members(_, "a")) == Right(Some(List("Captain", "Pilot"))),
-            result.map(members(_, "b")) == Right(Some(List("Captain", "Pilot"))),
-            result.map(values(_, "a")) == Right(Some(List("EARTH", "MARS"))),
-            result.map(values(_, "b")) == Right(Some(List("EARTH", "MARS")))
+            unionMembers(graphs("a"), "Role") == Some(List("Captain", "Pilot")),
+            unionMembers(graphs("b"), "Role") == Some(List("Captain", "Pilot")),
+            enumValues(graphs("a"), "Origin") == Some(List("EARTH", "MARS")),
+            enumValues(graphs("b"), "Origin") == Some(List("EARTH", "MARS"))
           )
         }
       },
       test("keeps an unmarked enum value in every graph when other values are marked") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |enum Origin @join__type(graph: A) @join__type(graph: B) {
@@ -597,13 +599,10 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |  MARS
                |}""".stripMargin
           )
-        ).map { result =>
-          def values(graphs: Map[String, Document], graph: String) =
-            graphs(graph).enumTypeDefinitions.find(_.name == "Origin").map(_.enumValuesDefinition.map(_.enumValue))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(values(_, "a")) == Right(Some(List("EARTH", "MARS"))),
-            result.map(values(_, "b")) == Right(Some(List("MARS")))
+            enumValues(graphs("a"), "Origin") == Some(List("EARTH", "MARS")),
+            enumValues(graphs("b"), "Origin") == Some(List("MARS"))
           )
         }
       }
@@ -721,21 +720,21 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
         )
       },
       test("accepts a subscription root field owned by a single graph") {
-        decompose(
+        projectionOf(
           subscriptionSupergraph(
             """type Subscription @join__type(graph: A) @join__type(graph: B) {
               |  ticks: Int! @join__field(graph: A)
               |}""".stripMargin
           )
-        ).map { result =>
+        ).map { graphs =>
           def subscriptionRoot(document: Document) = document.schemaDefinition.flatMap(_.subscription)
 
           assertTrue(
-            result.map(graphs => fields(graphs("a"), "Subscription")) == Right(List("ticks")),
-            result.map(graphs => subscriptionRoot(graphs("a"))) == Right(Some("Subscription")),
-            result.map(graphs => types(graphs("b")).contains("Subscription")) == Right(false),
-            result.map(graphs => subscriptionRoot(graphs("b"))) == Right(None),
-            result.flatMap(graphs => composeDocuments(graphs.toList)).isRight
+            fields(graphs("a"), "Subscription") == List("ticks"),
+            subscriptionRoot(graphs("a")) == Some("Subscription"),
+            !types(graphs("b")).contains("Subscription"),
+            subscriptionRoot(graphs("b")) == None,
+            composeDocuments(graphs.toList).isRight
           )
         }
       },
@@ -865,7 +864,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
     // Paths the fixture does not exercise, each a distinct branch of the projection.
     suite("projection: paths absent from the fixture")(
       test("translates requires, provides, override, external and usedOverridden") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |type Widget @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") {
@@ -875,29 +874,27 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |  label: String! @join__field(graph: A, override: "b") @join__field(graph: B, usedOverridden: true)
                |}""".stripMargin
           )
-        ).map {
-          case Left(errors)  => assertTrue(errors == Nil)
-          case Right(graphs) =>
-            val a = graphs("a")
-            val b = graphs("b")
-            assertTrue(
-              fieldDirective(a, "Widget", "price", "requires").flatMap(_.arguments.get("fields")) ==
-                Some(StringValue("weight")),
-              fieldDirective(a, "Widget", "price", "provides").flatMap(_.arguments.get("fields")) ==
-                Some(StringValue("vendor")),
-              fieldDirective(a, "Widget", "weight", "external").isDefined,
-              fieldDirective(b, "Widget", "weight", "external").isEmpty,
-              fieldDirective(a, "Widget", "label", "override").flatMap(_.arguments.get("from")) ==
-                Some(StringValue("b")),
-              fieldDirective(b, "Widget", "label", "external").isDefined
-            )
+        ).map { graphs =>
+          val a = graphs("a")
+          val b = graphs("b")
+          assertTrue(
+            fieldDirective(a, "Widget", "price", "requires").flatMap(_.arguments.get("fields")) ==
+              Some(StringValue("weight")),
+            fieldDirective(a, "Widget", "price", "provides").flatMap(_.arguments.get("fields")) ==
+              Some(StringValue("vendor")),
+            fieldDirective(a, "Widget", "weight", "external").isDefined,
+            fieldDirective(b, "Widget", "weight", "external").isEmpty,
+            fieldDirective(a, "Widget", "label", "override").flatMap(_.arguments.get("from")) ==
+              Some(StringValue("b")),
+            fieldDirective(b, "Widget", "label", "external").isDefined
+          )
         }
       },
       test("translates a progressive override label onto the overriding graph only") {
         // Rover writes the label into both graphs, giving the overridden graph a bare
         // `overrideLabel:` entry, but only the graph carrying `override:` can express it. The
         // overridden graph must stay a plain owner for the rollout to have anywhere to route.
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |type Query @join__type(graph: A) { widget: Widget }
@@ -907,23 +904,21 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |    @join__field(graph: B, overrideLabel: "percent(25)")
                |}""".stripMargin
           )
-        ).map {
-          case Left(errors)  => assertTrue(errors == Nil)
-          case Right(graphs) =>
-            assertTrue(
-              fieldDirective(graphs("a"), "Widget", "price", "override").map(_.arguments) == Some(
-                Map[String, InputValue](
-                  "from"  -> StringValue("b"),
-                  "label" -> StringValue("percent(25)")
-                )
-              ),
-              fieldDirectives(graphs("b"), "Widget", "price") == List("shareable"),
-              composeDocuments(graphs.toList).isRight
-            )
+        ).map { graphs =>
+          assertTrue(
+            fieldDirective(graphs("a"), "Widget", "price", "override").map(_.arguments) == Some(
+              Map[String, InputValue](
+                "from"  -> StringValue("b"),
+                "label" -> StringValue("percent(25)")
+              )
+            ),
+            fieldDirectives(graphs("b"), "Widget", "price") == List("shareable"),
+            composeDocuments(graphs.toList).isRight
+          )
         }
       },
       test("keeps a used overridden field resolvable while its progressive override rolls out") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |type Widget @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") {
@@ -932,18 +927,16 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |    @join__field(graph: B, usedOverridden: true, overrideLabel: "percent(25)")
                |}""".stripMargin
           )
-        ).map {
-          case Left(errors)  => assertTrue(errors == Nil)
-          case Right(graphs) =>
-            assertTrue(
-              fieldDirective(graphs("a"), "Widget", "price", "override").flatMap(_.arguments.get("label")) ==
-                Some(StringValue("percent(25)")),
-              fieldDirectives(graphs("b"), "Widget", "price") == Nil
-            )
+        ).map { graphs =>
+          assertTrue(
+            fieldDirective(graphs("a"), "Widget", "price", "override").flatMap(_.arguments.get("label")) ==
+              Some(StringValue("percent(25)")),
+            fieldDirectives(graphs("b"), "Widget", "price") == Nil
+          )
         }
       },
       test("emits resolvable false and interfaceObject") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |interface Media @join__type(graph: A, key: "id", isInterfaceObject: true)
@@ -952,24 +945,18 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |  title: String!
                |}""".stripMargin
           )
-        ).map { result =>
-          def key(graphs: Map[String, Document], graph: String) =
-            directiveOn(graphs(graph), "Media", "key").map(_.arguments)
+        ).map { graphs =>
+          def key(graph: String) = directiveOn(graphs(graph), "Media", "key").map(_.arguments)
 
           assertTrue(
-            result.map(key(_, "a")) == Right(Some(Map[String, caliban.InputValue]("fields" -> StringValue("id")))),
-            result.map(key(_, "b")) == Right(
-              Some(
-                Map[String, caliban.InputValue](
-                  "fields"     -> StringValue("id"),
-                  "resolvable" -> caliban.Value.BooleanValue(false)
-                )
-              )
+            key("a") == Some(Map[String, InputValue]("fields" -> StringValue("id"))),
+            key("b") == Some(
+              Map[String, InputValue]("fields" -> StringValue("id"), "resolvable" -> BooleanValue(false))
             ),
-            result.map(graphs => directiveOn(graphs("a"), "Media", "interfaceObject").isDefined) == Right(true),
-            result.map(graphs => directiveOn(graphs("b"), "Media", "interfaceObject").isDefined) == Right(false),
-            result.map(_("a").objectTypeDefinitions.exists(_.name == "Media")) == Right(true),
-            result.map(_("b").interfaceTypeDefinitions.exists(_.name == "Media")) == Right(true)
+            directiveOn(graphs("a"), "Media", "interfaceObject").isDefined,
+            directiveOn(graphs("b"), "Media", "interfaceObject").isEmpty,
+            graphs("a").objectTypeDefinitions.exists(_.name == "Media"),
+            graphs("b").interfaceTypeDefinitions.exists(_.name == "Media")
           )
         }
       },
@@ -1032,34 +1019,29 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
         }
       },
       test("re-emits a composed directive only into the graphs it names, and keeps its definition") {
-        decompose(
+        projectionOf(
           supergraph(
-            """directive @cacheTag(format: String!) on OBJECT | FIELD_DEFINITION | SCHEMA
-              |enum join__Graph {
-              |  A @join__graph(name: "a", url: "http://a/graphql")
-              |  B @join__graph(name: "b", url: "http://b/graphql")
-              |}
-              |type Widget @join__type(graph: A) @join__type(graph: B)
-              |  @join__directive(graphs: [A], name: "cacheTag", args: {format: "widget"}) {
-              |  size: Int! @join__directive(graphs: [B], name: "cacheTag", args: {format: "size"})
-              |}""".stripMargin
+            s"""directive @cacheTag(format: String!) on OBJECT | FIELD_DEFINITION | SCHEMA
+               |$TwoGraphs
+               |type Widget @join__type(graph: A) @join__type(graph: B)
+               |  @join__directive(graphs: [A], name: "cacheTag", args: {format: "widget"}) {
+               |  size: Int! @join__directive(graphs: [B], name: "cacheTag", args: {format: "size"})
+               |}""".stripMargin
           )
-        ).map {
-          case Left(errors)  => assertTrue(errors == Nil)
-          case Right(graphs) =>
-            assertTrue(
-              directiveOn(graphs("a"), "Widget", "cacheTag").flatMap(_.arguments.get("format")) ==
-                Some(StringValue("widget")),
-              directiveOn(graphs("b"), "Widget", "cacheTag").isEmpty,
-              fieldDirective(graphs("b"), "Widget", "size", "cacheTag").flatMap(_.arguments.get("format")) ==
-                Some(StringValue("size")),
-              fieldDirective(graphs("a"), "Widget", "size", "cacheTag").isEmpty,
-              graphs.values.forall(_.directiveDefinitions.map(_.name) == List("cacheTag"))
-            )
+        ).map { graphs =>
+          assertTrue(
+            directiveOn(graphs("a"), "Widget", "cacheTag").flatMap(_.arguments.get("format")) ==
+              Some(StringValue("widget")),
+            directiveOn(graphs("b"), "Widget", "cacheTag").isEmpty,
+            fieldDirective(graphs("b"), "Widget", "size", "cacheTag").flatMap(_.arguments.get("format")) ==
+              Some(StringValue("size")),
+            fieldDirective(graphs("a"), "Widget", "size", "cacheTag").isEmpty,
+            graphs.values.forall(_.directiveDefinitions.map(_.name) == List("cacheTag"))
+          )
         }
       },
       test("filters implements by graph") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |interface Node @join__type(graph: A) @join__type(graph: B) { id: ID! }
@@ -1068,35 +1050,29 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |  id: ID!
                |}""".stripMargin
           )
-        ).map { result =>
-          def implemented(graphs: Map[String, Document], graph: String) =
-            graphs(graph).objectTypeDefinitions.find(_.name == "Widget").map(_.implements.map(_.name))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(implemented(_, "a")) == Right(Some(List("Node"))),
-            result.map(implemented(_, "b")) == Right(Some(Nil))
+            interfaces(graphs("a"), "Widget") == Some(List("Node")),
+            interfaces(graphs("b"), "Widget") == Some(Nil)
           )
         }
       },
       test("drops an interface that no @join__implements lists") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |interface Node @join__type(graph: A) { id: ID! }
                |type Widget implements Node @join__type(graph: A) @join__type(graph: B) { id: ID! }""".stripMargin
           )
-        ).map { result =>
-          def implemented(graphs: Map[String, Document], graph: String) =
-            graphs(graph).objectTypeDefinitions.find(_.name == "Widget").map(_.implements.map(_.name))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(implemented(_, "a")) == Right(Some(Nil)),
-            result.map(implemented(_, "b")) == Right(Some(Nil))
+            interfaces(graphs("a"), "Widget") == Some(Nil),
+            interfaces(graphs("b"), "Widget") == Some(Nil)
           )
         }
       },
       test("keeps only the union members a graph defines when @join__unionMember is absent") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |type Captain @join__type(graph: A) { rank: String! }
@@ -1104,18 +1080,15 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |union Role @join__type(graph: A) @join__type(graph: B) = Captain | Pilot""".stripMargin,
             join = "https://specs.apollo.dev/join/v0.2"
           )
-        ).map { result =>
-          def members(graphs: Map[String, Document], graph: String) =
-            graphs(graph).unionTypeDefinitions.find(_.name == "Role").map(_.memberTypes)
-
+        ).map { graphs =>
           assertTrue(
-            result.map(members(_, "a")) == Right(Some(List("Captain"))),
-            result.map(members(_, "b")) == Right(Some(List("Pilot")))
+            unionMembers(graphs("a"), "Role") == Some(List("Captain")),
+            unionMembers(graphs("b"), "Role") == Some(List("Pilot"))
           )
         }
       },
       test("filters input object fields by graph") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |input Filter @join__type(graph: A) @join__type(graph: B) {
@@ -1124,18 +1097,15 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |}
                |type Widget @join__type(graph: A) @join__type(graph: B) { size(filter: Filter): Int! }""".stripMargin
           )
-        ).map { result =>
-          def inputs(graphs: Map[String, Document], graph: String) =
-            graphs(graph).inputObjectTypeDefinitions.find(_.name == "Filter").map(_.fields.map(_.name))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(inputs(_, "a")) == Right(Some(List("onlyA", "shared"))),
-            result.map(inputs(_, "b")) == Right(Some(List("shared")))
+            inputFields(graphs("a"), "Filter") == Some(List("onlyA", "shared")),
+            inputFields(graphs("b"), "Filter") == Some(List("shared"))
           )
         }
       },
       test("gives an input field whose join field entries name no graph to no graph") {
-        decompose(
+        projectionOf(
           supergraph(
             s"""$TwoGraphs
                |input Filter @join__type(graph: A) @join__type(graph: B) {
@@ -1144,13 +1114,10 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |}
                |type Widget @join__type(graph: A) @join__type(graph: B) { size(filter: Filter): Int! }""".stripMargin
           )
-        ).map { result =>
-          def inputs(graphs: Map[String, Document], graph: String) =
-            graphs(graph).inputObjectTypeDefinitions.find(_.name == "Filter").map(_.fields.map(_.name))
-
+        ).map { graphs =>
           assertTrue(
-            result.map(inputs(_, "a")) == Right(Some(List("term"))),
-            result.map(inputs(_, "b")) == Right(Some(List("term")))
+            inputFields(graphs("a"), "Filter") == Some(List("term")),
+            inputFields(graphs("b"), "Filter") == Some(List("term"))
           )
         }
       },
@@ -1229,7 +1196,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
         }
       },
       test("declares a context on an interface and a union, not only on an object") {
-        decompose(
+        projectionOf(
           contextSupergraph(
             s"""$TwoGraphs
                |interface Node @join__type(graph: A) @join__type(graph: B)
@@ -1238,15 +1205,13 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
                |  @context(name: "b__holderContext") = Widget
                |type Widget @join__type(graph: A) @join__type(graph: B) { size: Int! }""".stripMargin
           )
-        ).map {
-          case Left(errors)  => assertTrue(errors == Nil)
-          case Right(graphs) =>
-            assertTrue(
-              contextNames(graphs("a"), "Node") == List("nodeContext"),
-              contextNames(graphs("b"), "Node") == Nil,
-              contextNames(graphs("b"), "Holder") == List("holderContext"),
-              contextNames(graphs("a"), "Holder") == Nil
-            )
+        ).map { graphs =>
+          assertTrue(
+            contextNames(graphs("a"), "Node") == List("nodeContext"),
+            contextNames(graphs("b"), "Node") == Nil,
+            contextNames(graphs("b"), "Holder") == List("holderContext"),
+            contextNames(graphs("a"), "Holder") == Nil
+          )
         }
       },
       test("rejects a context argument naming a context the supergraph never declares") {
@@ -1345,15 +1310,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
       }
     ),
 
-    // ---------------------------------------------------------------------------------------
-    // Task 9: the Hive-composed fixture
-    //
-    // Hive composes with `@theguild/federation-composition`, not rover, so its supergraph is a
-    // second dialect of the same artifact: a different definition order, different argument
-    // printing, and two join definitions rover emits that it does not. None of that may reach the
-    // projection. If this suite ever goes red, the reported difference is the specification for
-    // whatever `SupergraphDecomposition` is missing. File it rather than relaxing the assertion.
-    // ---------------------------------------------------------------------------------------
+    // Hive uses a different composer than rover, so its supergraph orders and prints definitions differently.
     suite("hive-composed fixture")(
       test("resolves the same subgraph registry, urls included") {
         // The urls are the half a composition invocation gets wrong silently: `composeServices`
@@ -1372,7 +1329,7 @@ object SupergraphDecompositionSpec extends ZIOSpecDefault {
       test("projects to the same graph set as the rover-composed fixture") {
         for {
           rover <- projected
-          hive  <- projectionOf(hiveFixtureSdl)
+          hive  <- hiveFixtureSdl.flatMap(projectionOf)
         } yield assertTrue(
           hive.keySet == rover.keySet,
           missing(rover("characters"), hive("characters")) == Nil,

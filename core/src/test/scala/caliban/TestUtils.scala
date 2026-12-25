@@ -449,9 +449,6 @@ object TestUtils {
       case class TestFieldObject(fieldInterface: FieldObject)
       val resolverFieldObject = RootResolver(TestFieldObject(FieldObject("a", 1)))
 
-      sealed trait WithListFieldUnion {
-        val fieldUnions: List[Union]
-      }
       case class TestListUnionSubtype(listFieldUnion: List[UnionSubtypeWithA])
       val resolverListUnionSubtype = RootResolver(TestListUnionSubtype(List(UnionSubtypeWithA("a"))))
 
@@ -467,12 +464,6 @@ object TestUtils {
         description = None,
         fields = () => List(__Field("a", None, _ => Nil, () => Types.string)),
         subTypes = Nil
-      )
-      val fieldObject                = __Type(
-        kind = __TypeKind.OBJECT,
-        name = Some("FieldObject"),
-        interfaces = () => Some(List(fieldInterface)),
-        fields = _ => Some(List(__Field("a", None, _ => Nil, () => Types.string)))
       )
       val withListFieldInterface     = Types.makeInterface(
         name = Some("WithListFieldInterface"),
@@ -710,6 +701,7 @@ object TestUtils {
         kind
         name
         description
+        isOneOf
         fields(includeDeprecated: true) {
           name
           description

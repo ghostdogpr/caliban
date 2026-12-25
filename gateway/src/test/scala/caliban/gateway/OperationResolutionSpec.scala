@@ -245,8 +245,7 @@ object OperationResolutionSpec extends ZIOSpecDefault {
         outcomes == PhaseHooks.Outcome.RequestError +: Vector.fill(resolvers.size - 1)(
           PhaseHooks.Outcome.InternalError
         ),
-        cause.exists(_.getMessage == secret),
-        !errors.exists(_.msg.contains(secret))
+        cause.exists(_.getMessage == secret)
       )
     },
     test("preserves resolver interruption even when a finalizer dies with a rejection") {

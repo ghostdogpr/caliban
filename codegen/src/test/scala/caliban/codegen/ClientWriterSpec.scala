@@ -1,7 +1,7 @@
 package caliban.codegen
 
 import caliban.parsing.Parser
-import zio.{ Exit, Task, ZIO }
+import zio.{ Task, ZIO }
 import zio.test._
 
 object ClientWriterSpec extends SnapshotTest {
@@ -44,6 +44,9 @@ object ClientWriterSpec extends SnapshotTest {
       )
     )
 
+  private def assertFails(message: String)(gen: Task[String]): Task[TestResult] =
+    gen.exit.map(exit => assertTrue(exit.causeOption.flatMap(_.dieOption).exists(_.getMessage.contains(message))))
+
   override def spec =
     suite("ClientWriterSpec")(
       snapshotTest("simple object type") {
@@ -70,25 +73,18 @@ object ClientWriterSpec extends SnapshotTest {
         )
       },
       test("object type with only deprecated fields fails codegen when excluding deprecated") {
-        gen(
-          schema = """
+        assertFails("object Character has no fields left after excluding deprecated")(
+          gen(
+            schema = """
              type Character {
                name: String! @deprecated
                nicknames: [String!]! @deprecated(reason: "blah")
              }
             """,
-          excludeDeprecated = true,
-          genView = true
-        ).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(
-              cause.dieOption.exists(
-                _.getMessage.contains("object Character has no fields left after excluding deprecated")
-              )
-            )
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            excludeDeprecated = true,
+            genView = true
+          )
+        )
       },
       snapshotTest("object type with reserved name") {
         gen("""
@@ -194,15 +190,10 @@ object ClientWriterSpec extends SnapshotTest {
             """)
       },
       test("empty enum fails codegen with a helpful message") {
-        gen("""
+        assertFails("enum Origin must have at least one value")(gen("""
              enum Origin {
              }
-            """).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(cause.dieOption.exists(_.getMessage.contains("enum Origin must have at least one value")))
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            """))
       },
       snapshotTest("enum with exclude deprecated") {
         gen(
@@ -217,22 +208,17 @@ object ClientWriterSpec extends SnapshotTest {
         )
       },
       test("enum with only deprecated values fails codegen when excluding deprecated") {
-        gen(
-          schema = """
+        assertFails("enum Origin has no values left after excluding deprecated")(
+          gen(
+            schema = """
              enum Origin {
                MARS @deprecated
                BELT @deprecated(reason: "blah")
              }
             """,
-          excludeDeprecated = true
-        ).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(
-              cause.dieOption.exists(_.getMessage.contains("enum Origin has no values left after excluding deprecated"))
-            )
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            excludeDeprecated = true
+          )
+        )
       },
       snapshotTest("enum with case-insensitive type name clash") {
         gen("""
@@ -314,73 +300,44 @@ object ClientWriterSpec extends SnapshotTest {
             """)
       },
       test("empty input object fails codegen with a helpful message") {
-        gen("input CharacterInput {}").exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(
-              cause.dieOption.exists(_.getMessage.contains("input object CharacterInput must have at least one"))
-            )
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+        assertFails("input object CharacterInput must have at least one")(gen("input CharacterInput {}"))
       },
       test("input object with only deprecated fields fails codegen when excluding deprecated") {
-        gen(
-          schema = """
+        assertFails("input object CharacterInput has no fields left after excluding")(
+          gen(
+            schema = """
              input CharacterInput {
                name: String! @deprecated
              }
             """,
-          excludeDeprecated = true
-        ).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(
-              cause.dieOption.exists(
-                _.getMessage.contains("input object CharacterInput has no fields left after excluding")
-              )
-            )
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            excludeDeprecated = true
+          )
+        )
       },
       test("empty interface fails codegen with a helpful message") {
-        gen("interface Node {}").exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(cause.dieOption.exists(_.getMessage.contains("interface Node must have at least one")))
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+        assertFails("interface Node must have at least one")(gen("interface Node {}"))
       },
       test("interface with only deprecated fields fails codegen when excluding deprecated") {
-        gen(
-          schema = """
+        assertFails("interface Node has no fields left after excluding")(
+          gen(
+            schema = """
              interface Node {
                id: ID! @deprecated
              }
             """,
-          excludeDeprecated = true
-        ).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(
-              cause.dieOption.exists(_.getMessage.contains("interface Node has no fields left after excluding"))
-            )
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            excludeDeprecated = true
+          )
+        )
       },
       test("empty root operation object fails codegen with a helpful message") {
-        gen("""
+        assertFails("object Q must have at least one field")(gen("""
              schema {
                query: Q
              }
 
              type Q {
              }
-            """).exit.map {
-          case Exit.Failure(cause) =>
-            assertTrue(cause.dieOption.exists(_.getMessage.contains("object Q must have at least one field")))
-          case Exit.Success(_)     =>
-            assertTrue(false)
-        }
+            """))
       },
       snapshotTest("input object with reserved name") {
         gen("""
@@ -629,10 +586,8 @@ object ClientWriterSpec extends SnapshotTest {
             """
 
         gen(schema).map { result =>
-          // The generated code should contain escaped quotes
-          assertTrue(result.contains("\\\"2025-10\\\""))
-          // The generated code should not contain unescaped quotes that would break Scala syntax
           assertTrue(
+            result.contains("\\\"2025-10\\\""),
             !result.contains(
               "@deprecated(\"The non-SKU sharing fulfillment services are now deprecated. As of API version \"2025-10\" this argument will return an error if set to false.\")"
             )

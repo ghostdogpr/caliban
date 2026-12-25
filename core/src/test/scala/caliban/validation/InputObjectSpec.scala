@@ -64,7 +64,6 @@ object InputObjectSpec extends ZIOSpecDefault {
 
         case class TestInputObject(enumField: Option[TestUtils.Origin])
         case class TestInput(input: TestInputObject)
-        case class TestOutput(value: String)
         case class Query(query: TestInput => String)
         val gql = graphQL(RootResolver(Query(_.input.enumField.fold("null")(_.toString))))
 
@@ -92,7 +91,6 @@ object InputObjectSpec extends ZIOSpecDefault {
 
         case class TestInputObject(obj: Option[TestUtils.Painter])
         case class TestInput(input: TestInputObject)
-        case class TestOutput(value: String)
         case class Query(query: TestInput => String)
         val gql = graphQL(RootResolver(Query(_.input.obj.fold("null")(_.toString))))
 
@@ -120,7 +118,6 @@ object InputObjectSpec extends ZIOSpecDefault {
 
         case class TestInputObject(list: Option[List[Long]])
         case class TestInput(input: TestInputObject)
-        case class TestOutput(value: String)
         case class Query(query: TestInput => String)
         val gql = graphQL(RootResolver(Query(_.input.list.fold("null")(_.mkString(",")))))
 
@@ -148,7 +145,6 @@ object InputObjectSpec extends ZIOSpecDefault {
 
         case class TestInputObject(float: Float)
         case class TestInput(input: TestInputObject)
-        case class TestOutput(value: String)
         case class Query(query: TestInput => String)
         val gql = graphQL(RootResolver(Query(_.input.float.toString)))
 
@@ -165,7 +161,6 @@ object InputObjectSpec extends ZIOSpecDefault {
 
         case class TestInputObject(float: Float)
         case class TestInput(input: TestInputObject)
-        case class TestOutput(value: String)
         case class Query(query: TestInput => String)
         val gql = graphQL(RootResolver(Query(_.input.float.toString)))
 

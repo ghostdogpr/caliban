@@ -380,10 +380,9 @@ object RuntimeBoundsSpec extends ZIOSpecDefault {
           remote        <- stubWith(remoteStarted.succeed(()).unit *> release.await, okResponse)
           runtime       <- Gateway
                              .compose(
-                               Subgraph.graphql(
-                                 "local",
-                                 localValueGraph(localStarted.succeed(()).unit *> release.await.as("local"))
-                               ),
+                               Subgraph
+                                 .graphql("local", localGraph(localStarted.succeed(()).unit *> release.await.as("local")))
+                                 .transform(SchemaTransformation.renameField("Query", "value", "localValue")),
                                Subgraph.graphql("remote", remote.endpoint, valueInputSchema)
                              )
                              .interpreter

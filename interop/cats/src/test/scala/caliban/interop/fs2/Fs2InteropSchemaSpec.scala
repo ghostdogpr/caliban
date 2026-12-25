@@ -4,8 +4,7 @@ import caliban.Value.IntValue
 import caliban.execution.Field
 import caliban.interop.fs2.implicits._
 import caliban.introspection.adt.{ __Type, __TypeKind }
-import caliban.parsing.adt.Definition.TypeSystemDefinition.TypeDefinition
-import caliban.parsing.adt.Definition.TypeSystemDefinition.TypeDefinition.{ FieldDefinition, ObjectTypeDefinition }
+import caliban.parsing.adt.Definition.TypeSystemDefinition.TypeDefinition.ObjectTypeDefinition
 import caliban.parsing.adt.Type._
 import caliban.schema.Step.{ MetadataFunctionStep, ObjectStep, StreamStep }
 import caliban.schema.{ PureStep, Schema, Step }
@@ -14,9 +13,9 @@ import cats.effect.unsafe.implicits._
 import cats.effect.{ IO, LiftIO }
 import fs2.Stream
 import zio.interop.catz._
-import zio.test.Assertion._
 import zio.test._
-import zio.{ Chunk, Exit, Task, Unsafe, ZIO }
+import zio.stream.ZStream
+import zio.{ Chunk, Task, ZIO }
 
 object Fs2InteropSchemaSpec extends ZIOSpecDefault {
   override def spec = suite("Fs2InteropSchemaSpec")(
@@ -59,9 +58,10 @@ object Fs2InteropSchemaSpec extends ZIOSpecDefault {
     Seq(
       test("should derive a correct schema type") {
         testeeZIO.map { testee =>
-          assert(testee.toType_().toTypeDefinition) {
-            streamDerivedAsListOfInts
+          val fieldTypes = testee.toType_().toTypeDefinition.toList.collect { case definition: ObjectTypeDefinition =>
+            definition.fields.map(_.ofType)
           }
+          assertTrue(fieldTypes == List(List(ListType(NamedType("Int", true), false))))
         }
       },
       test("should resolve to a correct stream step") {
@@ -81,58 +81,19 @@ object Fs2InteropSchemaSpec extends ZIOSpecDefault {
           check(Gen.listOf(Gen.int)) { expectedValues =>
             val foo = Foo(Stream.emits(expectedValues).covary[F])
 
-            assert(resolveMetadataStep(testee.resolve(foo))) {
-              streamResolvesToCorrectValues(expectedValues)
+            val inner = resolveMetadataStep(testee.resolve(foo)) match {
+              case ObjectStep(_, fields) =>
+                fields("bar") match {
+                  case StreamStep(inner) => inner
+                  case _                 => ZStream.empty
+                }
+              case _                     => ZStream.empty
+            }
+            inner.runCollect.map { values =>
+              assertTrue(values == Chunk.fromIterable(expectedValues).map(v => PureStep(IntValue(v))))
             }
           }
         }
       }
     )
-
-  private val streamDerivedAsListOfInts: Assertion[Option[TypeDefinition]] =
-    isSome(
-      isSubtype[ObjectTypeDefinition](
-        hasField(
-          "fields",
-          _.fields,
-          hasFirst[FieldDefinition](
-            hasField(
-              "ofType",
-              _.ofType,
-              isSubtype[ListType](
-                equalTo(
-                  ListType(NamedType("Int", true), false)
-                )
-              )
-            )
-          )
-        )
-      )
-    )
-
-  private def streamResolvesToCorrectValues(expectedValues: Seq[Int]): Assertion[Step[Any]] = {
-    val expectedChunk =
-      Chunk
-        .fromIterable(expectedValues)
-        .map(v => PureStep(IntValue(v)): Step[Any])
-
-    isSubtype[ObjectStep[Any]](
-      hasField(
-        "fields",
-        _.fields("bar"),
-        isSubtype[StreamStep[Any]](
-          hasField(
-            "inner",
-            step =>
-              Unsafe.unsafe { implicit unsafe =>
-                runtime.unsafe.run(step.inner.runCollect)
-              },
-            isSubtype[Exit.Success[Chunk[Step[Any]]]](
-              equalTo(Exit.Success(expectedChunk))
-            )
-          )
-        )
-      )
-    )
-  }
 }

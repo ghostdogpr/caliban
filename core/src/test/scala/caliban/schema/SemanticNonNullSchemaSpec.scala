@@ -1,11 +1,8 @@
 package caliban.schema
 
-import caliban._
-import caliban.introspection.adt.{ __DeprecatedArgs, __Field, __Type, __TypeKind }
-import caliban.parsing.adt.Directive
+import caliban.introspection.adt.__TypeKind
 import caliban.schema.Annotations._
 import zio._
-import zio.test.Assertion._
 import zio.test._
 
 object SemanticNonNullSchema extends SchemaDerivation[Any] {
@@ -16,84 +13,32 @@ object SemanticNonNullSchemaSpec extends ZIOSpecDefault {
   override def spec =
     suite("SemanticNonNullSchemaSpec")(
       test("effectful field as semanticNonNull") {
-        val field = effectfulFieldObjectSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(0)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives,
-            isSome(contains(SchemaUtils.SemanticNonNull))
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.SCALAR))
-        )
+        checkField(effectfulFieldObjectSchema, 0, semanticNonNull = true, __TypeKind.SCALAR)
       },
       test("effectful field as non-nullable") {
-        val field = effectfulFieldObjectSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(1)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives.map(_.filter(_ == SchemaUtils.SemanticNonNull)).filter(_.nonEmpty),
-            isNone
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.NON_NULL))
-        )
+        checkField(effectfulFieldObjectSchema, 1, semanticNonNull = false, __TypeKind.NON_NULL)
       },
       test("nullable effectful field") {
-        val field = nullableEffectfulFieldObjectSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(0)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives.map(_.filter(_ == SchemaUtils.SemanticNonNull)).filter(_.nonEmpty),
-            isNone
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.SCALAR))
-        )
+        checkField(nullableEffectfulFieldObjectSchema, 0, semanticNonNull = false, __TypeKind.SCALAR)
       },
       test("nullable effectful field as non-nullable") {
-        val field = nullableEffectfulFieldObjectSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(1)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives,
-            isNone
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.NON_NULL))
-        )
+        checkField(nullableEffectfulFieldObjectSchema, 1, semanticNonNull = false, __TypeKind.NON_NULL)
       },
       test("infallible effectful field") {
-        val field = infallibleEffectfulFieldSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(0)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives,
-            isNone
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.NON_NULL))
-        )
+        checkField(infallibleEffectfulFieldSchema, 0, semanticNonNull = false, __TypeKind.NON_NULL)
       },
       test("infallible effectful field as nullable") {
-        val field = infallibleEffectfulFieldSchema.toType_().fields(__DeprecatedArgs()).toList.flatten.apply(1)
-        assert(field)(
-          hasField[__Field, Option[List[Directive]]](
-            "directives",
-            _.directives,
-            isNone
-          )
-        )
-        assert(field._type)(
-          hasField[__Type, __TypeKind]("kind", _.kind, equalTo(__TypeKind.SCALAR))
-        )
+        checkField(infallibleEffectfulFieldSchema, 1, semanticNonNull = false, __TypeKind.SCALAR)
       }
     )
+
+  private def checkField(schema: Schema[Any, ?], index: Int, semanticNonNull: Boolean, kind: __TypeKind) = {
+    val field = schema.toType_().allFields.lift(index)
+    assertTrue(
+      field.map(_._type.kind).contains(kind),
+      field.flatMap(_.directives) == (if (semanticNonNull) Some(List(SchemaUtils.SemanticNonNull)) else None)
+    )
+  }
 
   case class EffectfulFieldObject(q: Task[Int], @GQLNonNullable qAnnotated: Task[Int])
   case class NullableEffectfulFieldObject(q: Task[Option[String]], @GQLNonNullable qAnnotated: Task[Option[String]])

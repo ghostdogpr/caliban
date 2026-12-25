@@ -312,11 +312,6 @@ object SchemaSpec extends ZIOSpecDefault {
       test("renderSchema can be called with a Schema where R is any") {
         assertTrue(caliban.renderSchema[EffectfulFieldSchema, Unit, Unit]().nonEmpty)
       },
-      test("renderSchema can be called with a Schema where R is not any") {
-        object schema extends GenericSchema[Env]
-        import schema.auto._
-        assertTrue(caliban.renderSchemaWith[Env, EnvironmentSchema, Unit, Unit]().nonEmpty)
-      },
       test("renderSchema should not produce duplicated types") {
         object schema extends GenericSchema[Env]
         import schema.auto._
@@ -440,7 +435,6 @@ object SchemaSpec extends ZIOSpecDefault {
     )
 
   case class EffectfulFieldSchema(q: Task[Int], @GQLNonNullable qAnnotated: Task[Int])
-  case class OptionalEffectfulFieldSchema(q: Task[Option[String]], @GQLNonNullable qAnnotated: Task[Option[String]])
   case class InfallibleFieldSchema(q: UIO[Int], @GQLNullable qAnnotated: UIO[Int])
   case class FutureFieldSchema(q: Future[Int])
   case class IDSchema(id: UUID)

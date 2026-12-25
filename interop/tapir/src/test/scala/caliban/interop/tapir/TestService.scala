@@ -54,18 +54,7 @@ object TestService {
     )
 
   def uploadFiles(files: List[Upload]): ZIO[Uploads, Throwable, List[File]] =
-    ZIO.collectAllPar(
-      for {
-        file <- files
-      } yield for {
-        bytes <- file.allBytes
-        meta  <- file.meta
-      } yield File(
-        hex(sha256(bytes.toArray)),
-        meta.map(_.fileName).getOrElse(""),
-        meta.flatMap(_.contentType).getOrElse("")
-      )
-    )
+    ZIO.foreachPar(files)(uploadFile)
 
   def uploadFilesWithOtherFields(
     uploadedDocuments: List[UploadedDocument]

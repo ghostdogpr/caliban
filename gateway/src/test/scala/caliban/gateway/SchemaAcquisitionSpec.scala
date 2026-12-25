@@ -5,7 +5,7 @@ import caliban.gateway.GatewayTestSupport._
 import caliban.schema.{ GenericSchema, Schema }
 import caliban.{ graphQL, RootResolver }
 import zio._
-import zio.http.{ Body, Header, Headers, Response, Status }
+import zio.http.{ Body, Header, Headers, Response, Status, URL }
 import zio.stream.ZStream
 import zio.test._
 
@@ -37,6 +37,15 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
       |""".stripMargin
 
   private val reviewResponse = """{"data":{"review":{"body":"Solid"}}}"""
+
+  private def acquire(
+    name: String,
+    endpoint: URL,
+    acquisition: RemoteGraphQLConfig.Acquisition = RemoteGraphQLConfig.Acquisition.default
+  ) =
+    Gateway
+      .compose(Subgraph.federation(name, endpoint, RemoteGraphQLConfig.default, acquisition))
+      .interpreter
 
   private def introspectionErrorMessages(result: Either[GatewayBuildError, Any]): List[String] =
     result match {
@@ -338,26 +347,16 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
       for {
         headerStub         <- stub(serviceResponse(reviewsSchema), reviewResponse)
         headerGateway      <-
-          Gateway
-            .compose(Subgraph.federation("headers", headerStub.endpoint, RemoteGraphQLConfig.default, headersConfig))
-            .interpreter
+          acquire("headers", headerStub.endpoint, headersConfig)
         _                  <- headerGateway.execute("{ review { body } }")
         sentHeaders        <- headerStub.headers.get
         protectedStub      <- stub(serviceResponse(reviewsSchema))
         protectedResult    <-
-          Gateway
-            .compose(
-              Subgraph.federation("protected", protectedStub.endpoint, RemoteGraphQLConfig.default, protectedConfig)
-            )
-            .interpreter
-            .either
+          acquire("protected", protectedStub.endpoint, protectedConfig).either
         protectedStubSent  <- protectedStub.requests.get
         boundedStub        <- stub(serviceResponse(reviewsSchema))
         boundedResult      <-
-          Gateway
-            .compose(Subgraph.federation("bounded", boundedStub.endpoint, RemoteGraphQLConfig.default, responseLimit))
-            .interpreter
-            .either
+          acquire("bounded", boundedStub.endpoint, responseLimit).either
         redirectTarget     <- stub(serviceResponse(reviewsSchema))
         redirects          <- Ref.make(0)
         redirectEndpoint   <- postEndpoint("redirect")(_ =>
@@ -375,27 +374,18 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
                                   )
                               )
         redirectResult     <-
-          Gateway
-            .compose(Subgraph.federation("redirect", redirectEndpoint, RemoteGraphQLConfig.default, headersConfig))
-            .interpreter
-            .either
+          acquire("redirect", redirectEndpoint, headersConfig).either
         refusedResult      <-
-          Gateway
-            .compose(Subgraph.federation("refused", redirectEndpoint, RemoteGraphQLConfig.default, noRedirects))
-            .interpreter
-            .either
+          acquire("refused", redirectEndpoint, noRedirects).either
         redirectCount      <- redirects.get
         redirectTargetSent <- redirectTarget.headers.get
         loops              <- Ref.make(0)
         loopEndpoint       <-
           postEndpoint("loop")(request => loops.update(_ + 1).as(Response.redirect(request.url, isPermanent = true)))
-        loopResult         <- Gateway.compose(Subgraph.federation("loop", loopEndpoint)).interpreter.either
+        loopResult         <- acquire("loop", loopEndpoint).either
         loopCount          <- loops.getAndSet(0)
         boundedLoopResult  <-
-          Gateway
-            .compose(Subgraph.federation("bounded-loop", loopEndpoint, RemoteGraphQLConfig.default, twoRedirects))
-            .interpreter
-            .either
+          acquire("bounded-loop", loopEndpoint, twoRedirects).either
         boundedLoopCount   <- loops.get
         acquisitionMulti    = sentHeaders.headOption.fold(List.empty[String])(renderedHeaderValues(_, "X-Multi"))
       } yield assertTrue(
@@ -433,15 +423,9 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
       for {
         allowedSource <- stub(serviceResponse(shallow))
         allowed       <-
-          Gateway
-            .compose(Subgraph.federation("shallow", allowedSource.endpoint, RemoteGraphQLConfig.default, config))
-            .interpreter
-            .either
+          acquire("shallow", allowedSource.endpoint, config).either
         deniedSource  <- stub(serviceResponse(deep))
-        denied        <- Gateway
-                           .compose(Subgraph.federation("deep", deniedSource.endpoint, RemoteGraphQLConfig.default, config))
-                           .interpreter
-                           .either
+        denied        <- acquire("deep", deniedSource.endpoint, config).either
         introspection <- introspectionResponse(ProductsApi.api)
         defaultSource <- stub(
                            introspection.replaceFirst(
@@ -467,12 +451,12 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
         successTracked                                   <- tracked(serviceResponse(reviewsSchema))
         (successStream, successReleases, successReleased) = successTracked
         successEndpoint                                  <- streamingEndpoint(successStream)
-        success                                          <- Gateway.compose(Subgraph.federation("success", successEndpoint)).interpreter.either
+        success                                          <- acquire("success", successEndpoint).either
         _                                                <- successReleased.await
         failureTracked                                   <- tracked(invalidResponse)
         (failureStream, failureReleases, failureReleased) = failureTracked
         failureEndpoint                                  <- streamingEndpoint(failureStream)
-        failure                                          <- Gateway.compose(Subgraph.federation("failure", failureEndpoint)).interpreter.either
+        failure                                          <- acquire("failure", failureEndpoint).either
         _                                                <- failureReleased.await
         timeoutStarted                                   <- Promise.make[Nothing, Unit]
         timeoutReleases                                  <- Ref.make(0)
@@ -484,11 +468,7 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
             )
           )
         timeoutFiber                                     <-
-          Gateway
-            .compose(Subgraph.federation("timeout", timeoutEndpoint, RemoteGraphQLConfig.default, timeoutConfig))
-            .interpreter
-            .either
-            .fork
+          acquire("timeout", timeoutEndpoint, timeoutConfig).either.fork
         _                                                <- timeoutStarted.await
         _                                                <- TestClock.adjust(2.seconds)
         timeoutResult                                    <- timeoutFiber.join
@@ -504,7 +484,7 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
               interruptReleases.update(_ + 1) *> interruptReleased.succeed(()).unit
             )
           )
-        interruptFiber                                   <- Gateway.compose(Subgraph.federation("interrupt", interruptEndpoint)).interpreter.fork
+        interruptFiber                                   <- acquire("interrupt", interruptEndpoint).fork
         _                                                <- interruptStarted.await
         _                                                <- interruptFiber.interruptFork
         _                                                <- responseComplete.succeed(())
@@ -534,10 +514,7 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
         initialSize           = parent.size
         failed               <-
           parent.extend(
-            Gateway
-              .compose(Subgraph.federation("failed", unreachableEndpoint, RemoteGraphQLConfig.default, protectedConfig))
-              .interpreter
-              .either
+            acquire("failed", unreachableEndpoint, protectedConfig).either
           )
         sizeAfterFailure      = parent.size
         interruptStarted     <- Promise.make[Nothing, Unit]
@@ -551,7 +528,7 @@ object SchemaAcquisitionSpec extends ZIOSpecDefault {
                                 )
         interruptedBuild     <-
           parent
-            .extend(Gateway.compose(Subgraph.federation("interrupted", interruptEndpoint)).interpreter)
+            .extend(acquire("interrupted", interruptEndpoint))
             .fork
         _                    <- interruptStarted.await
         _                    <- interruptedBuild.interruptFork
