@@ -707,7 +707,12 @@ lazy val gateway = project
   .in(file("gateway"))
   .settings(name := "caliban-gateway")
   .settings(commonSettings)
-  .dependsOn(core, quickAdapter % "test->compile", federation % "test->compile")
+  .dependsOn(
+    core,
+    quickAdapter % "test->compile",
+    federation   % "test->compile",
+    stitching    % "test->compile"
+  )
   .disablePlugins(AssemblyPlugin)
   .settings(
     mimaPreviousArtifacts := Set.empty,

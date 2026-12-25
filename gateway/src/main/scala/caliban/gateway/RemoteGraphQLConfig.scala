@@ -265,7 +265,7 @@ object RemoteGraphQLConfig {
 }
 
 /**
- * One upstream connection per subscription. No replay, automatic reconnect, or pooling.
+ * One upstream connection per subscription, or none with callbacks. No replay, automatic reconnect, or pooling.
  */
 final case class RemoteSubscriptionConfig private (
   transport: RemoteSubscriptionConfig.Transport,
@@ -274,10 +274,11 @@ final case class RemoteSubscriptionConfig private (
   connectionTimeout: Duration,
   keepAliveInterval: Duration
 ) {
+  import RemoteSubscriptionConfig.HttpSchemes
 
   /**
-   * Selects the upstream subscription transport: [[RemoteSubscriptionConfig.WebSocket]] or
-   * [[RemoteSubscriptionConfig.Sse]].
+   * Selects the upstream subscription transport: [[RemoteSubscriptionConfig.WebSocket]],
+   * [[RemoteSubscriptionConfig.Sse]] or [[RemoteSubscriptionConfig.Callback]].
    */
   def withTransport(value: RemoteSubscriptionConfig.Transport): RemoteSubscriptionConfig = copy(transport = value)
 
@@ -293,12 +294,13 @@ final case class RemoteSubscriptionConfig private (
   def withConnectionInit(value: InputValue): RemoteSubscriptionConfig = copy(connectionInit = Some(value))
 
   /**
-   * Sets the time allowed for WebSocket acknowledgements, pong replies, and writes.
+   * Sets the time allowed for WebSocket acknowledgements, pong replies, and writes. With callbacks, it is the time
+   * allowed to start the subscription and the delay tolerated for each heartbeat.
    */
   def withConnectionTimeout(value: Duration): RemoteSubscriptionConfig = copy(connectionTimeout = value)
 
   /**
-   * Sets the interval between WebSocket pings.
+   * Sets the interval between WebSocket pings, or between the heartbeats requested from the subgraph with callbacks.
    */
   def withKeepAliveInterval(value: Duration): RemoteSubscriptionConfig = copy(keepAliveInterval = value)
 
@@ -307,17 +309,23 @@ final case class RemoteSubscriptionConfig private (
   private[gateway] def diagnostics: List[String] =
     endpoint.toList.flatMap { url =>
       val allowed: Set[Scheme] = transport match {
-        case RemoteSubscriptionConfig.WebSocket => Set(Scheme.HTTP, Scheme.HTTPS, Scheme.WS, Scheme.WSS)
-        case _: RemoteSubscriptionConfig.Sse    => Set(Scheme.HTTP, Scheme.HTTPS)
+        case RemoteSubscriptionConfig.WebSocket                                     =>
+          Set(Scheme.HTTP, Scheme.HTTPS, Scheme.WS, Scheme.WSS)
+        case _: RemoteSubscriptionConfig.Sse | _: RemoteSubscriptionConfig.Callback => HttpSchemes
       }
       checkAbsolute(url, allowed, "Remote subscription endpoint must be an absolute URL with a supported scheme.")
-    } :::
+    } ::: (transport match {
+      case RemoteSubscriptionConfig.Callback(callbacks)                         =>
+        checkAbsolute(callbacks.publicUrl, HttpSchemes, "Subscription callback URL must be an absolute HTTP(S) URL.")
+      case RemoteSubscriptionConfig.WebSocket | _: RemoteSubscriptionConfig.Sse => Nil
+    }) :::
       List(connectionTimeout, keepAliveInterval).flatMap(
         finitePositive(_, "Remote subscription timeouts and keepalive interval must be finite and positive.")
       )
 }
 
 object RemoteSubscriptionConfig {
+  private val HttpSchemes: Set[Scheme] = Set(Scheme.HTTP, Scheme.HTTPS)
 
   /**
    * WebSocket on the subgraph endpoint, a 30-second connection timeout, and 15-second pings.
@@ -332,11 +340,12 @@ object RemoteSubscriptionConfig {
     )
 
   /**
-   * The protocol used to open upstream subscriptions: `graphql-transport-ws` over WebSocket, or GraphQL over
+   * The protocol used to open upstream subscriptions: `graphql-transport-ws` over WebSocket, GraphQL over
    * Server-Sent Events, sent as a POST with a JSON body or, with `useGet`, as a GET with the operation in the query
-   * string.
+   * string, or the HTTP callback protocol, in which the subgraph posts the events to the routes of `callbacks`.
    */
   sealed trait Transport
-  case object WebSocket                         extends Transport
-  final case class Sse(useGet: Boolean = false) extends Transport
+  case object WebSocket                                       extends Transport
+  final case class Sse(useGet: Boolean = false)               extends Transport
+  final case class Callback(callbacks: SubscriptionCallbacks) extends Transport
 }
