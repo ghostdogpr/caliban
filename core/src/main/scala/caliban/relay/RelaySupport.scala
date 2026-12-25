@@ -57,8 +57,7 @@ object RelaySupport {
 
     val transformer = new Transformer[Any] {
       private def shouldAdd(__type: __Type): Boolean =
-        if (__type.innerType.name.isEmpty) false
-        else typeNames.contains(__type.name.get) && !__type.implements.contains("Node")
+        __type.name.exists(typeNames.contains) && !__type.implements.contains("Node")
 
       override val typeVisitor: TypeVisitor =
         TypeVisitor.interfaces.addWith(inner =>

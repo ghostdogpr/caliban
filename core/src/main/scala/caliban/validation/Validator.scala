@@ -850,26 +850,26 @@ object Validator {
             Nil,
             context.rootType
           )
-          val subscription = op.name.fold("")(n => s"'$n'")
+          val subscription = op.name.fold("Subscription")(n => s"Subscription '$n'")
           field.fields match {
             case _ if hasSkipOrInclude(op.selectionSet, context.fragments) =>
               failValidation(
-                s"Subscription $subscription uses @skip or @include on its root selection set.",
+                s"$subscription uses @skip or @include on its root selection set.",
                 "The root selection set of a subscription operation must not use the @skip or @include directives."
               )
             case Nil                                                       =>
               failValidation(
-                s"Subscription $subscription has no root field.",
+                s"$subscription has no root field.",
                 "Subscription operations must have exactly one root field."
               )
             case head :: Nil                                               =>
               failWhen(head.name == "__typename")(
-                s"Subscription $subscription has a field named '__typename'.",
+                s"$subscription has a field named '__typename'.",
                 "The root field of a subscription operation must not be an introspection field."
               )
             case _                                                         =>
               failValidation(
-                s"Subscription $subscription has more than one root field.",
+                s"$subscription has more than one root field.",
                 "Subscription operations must have exactly one root field."
               )
           }
