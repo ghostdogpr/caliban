@@ -183,6 +183,19 @@ object ApolloSubscriptionCallbacksSpec extends ZIOSpecDefault {
           heartbeat(-1L).contains(None)
         )
       },
+      test("reads the extensions written from a callback configuration") {
+        val config                                         = CallbackConfig(new URI(callbackUrl), subscriptionId, "XXX", None)
+        def roundTrip(heartbeatInterval: Option[Duration]) =
+          CallbackConfig
+            .fromExtensions(config.copy(heartbeatInterval = heartbeatInterval).toExtensions)
+            .map(_.heartbeatInterval)
+
+        assertTrue(
+          CallbackConfig.fromExtensions(config.toExtensions).contains(config),
+          roundTrip(Some(5.seconds)).contains(Some(5.seconds)),
+          roundTrip(Some(1.nano)).contains(Some(1.milli))
+        )
+      },
       test("rejects incomplete extensions and invalid callback URLs") {
         val incomplete =
           List("callbackUrl", "subscriptionId", "verifier").map(field => callbackExtensions(omit = Set(field)))

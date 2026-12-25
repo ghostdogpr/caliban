@@ -21,7 +21,24 @@ final case class CallbackConfig(
   subscriptionId: String,
   verifier: String,
   heartbeatInterval: Option[Duration]
-)
+) {
+
+  /**
+   * Writes the `subscription` extension, which `CallbackConfig.fromExtensions` reads.
+   */
+  private[caliban] def toExtensions: Map[String, InputValue] =
+    Map(
+      CallbackConfig.ExtensionName -> ObjectValue(
+        Map(
+          CallbackConfig.CallbackUrl         -> StringValue(callbackUrl.toString),
+          CallbackConfig.SubscriptionId      -> StringValue(subscriptionId),
+          CallbackConfig.Verifier            -> StringValue(verifier),
+          // 0 disables heartbeats, so an interval shorter than a millisecond is rounded up.
+          CallbackConfig.HeartbeatIntervalMs -> IntValue(heartbeatInterval.fold(0L)(_.toMillis.max(1L)))
+        )
+      )
+    )
+}
 
 object CallbackConfig {
   private final val ExtensionName       = "subscription"

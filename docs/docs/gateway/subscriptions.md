@@ -45,7 +45,38 @@ val config = RemoteGraphQLConfig.default.withSubscription(
 
 Pass this config when you add the remote subgraph. `Sse(useGet = true)` selects GET instead of POST. For WebSocket authentication, use `withConnectionInit` to supply a static initialization payload. The usual remote header settings also apply.
 
-Each remote subscription opens one connection. WebSocket acknowledgements, pong replies, and writes have a 30-second `connectionTimeout`. Pings use a 15-second `keepAliveInterval`. Configure client-facing keepalives through the adapter. Upstream legacy WebSocket and incremental `@defer` or `@stream` responses are unsupported.
+Each WebSocket or SSE subscription opens one connection. WebSocket acknowledgements, pong replies, and writes have a 30-second `connectionTimeout`. Pings use a 15-second `keepAliveInterval`. Configure client-facing keepalives through the adapter. Upstream legacy WebSocket and incremental `@defer` or `@stream` responses are unsupported.
+
+### HTTP callbacks
+
+With the [HTTP callback protocol](https://www.apollographql.com/docs/graphos/routing/operations/subscriptions/callback-protocol), the subgraph sends each event to the gateway in a separate HTTP request, so no connection stays open. The subgraph must support the protocol. For a Caliban subgraph, see [Subscription callbacks](../federation.md#subscription-callbacks).
+
+Create a `SubscriptionCallbacks` with the URL that subgraphs use to reach the gateway. Pass it to the transport, and serve its routes next to the gateway:
+
+```scala mdoc:compile-only
+import caliban.gateway.{ RemoteGraphQLConfig, RemoteSubscriptionConfig, SubscriptionCallbacks }
+import zio._
+
+val server =
+  ZIO.scoped {
+    for {
+      callbacks   <- SubscriptionCallbacks.make(url"http://gateway:4000/callback")
+      config       = RemoteGraphQLConfig.default.withSubscription(
+                       _.withTransport(RemoteSubscriptionConfig.Callback(callbacks))
+                     )
+      reviews      = Subgraph.graphql("reviews", url"http://reviews:8080/graphql", config)
+      interpreter <- Gateway.compose(reviews).interpreter
+      _           <- Server.serve(QuickAdapter(interpreter).routes("/graphql") ++ callbacks.routes("/callback"))
+    } yield ()
+  }.provide(Server.defaultWithPort(4000))
+```
+
+One `SubscriptionCallbacks` can serve several subgraphs, and it keeps working after a schema reload.
+
+- The active subscriptions are kept in memory. If you run several gateway instances, give each one a URL that reaches that instance and not a load balancer in front of all of them.
+- Don't put the callback route behind the authentication used by your clients. The gateway gives each subscription a secret and rejects callbacks that don't contain it.
+- The gateway asks the subgraph for a heartbeat every `keepAliveInterval`. The subscription fails if no message arrives within `keepAliveInterval` plus `connectionTimeout`.
+- By default, a zio-http server rejects request bodies over 100 KB before they reach the callback route. If your events are larger, raise the limit with `Server.Config.disableRequestStreaming`.
 
 ## Consuming from Scala
 
