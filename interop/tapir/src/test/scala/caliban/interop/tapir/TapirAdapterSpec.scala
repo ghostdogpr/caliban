@@ -248,6 +248,30 @@ object TapirAdapterSpec {
               }
             )
           },
+          suite("Accept application/json;callbackSpec=1.0") {
+            // The Apollo Router sends this Accept header when it initiates a subscription over the callback protocol.
+            val callbackAccept = Header.accept("application/json;callbackSpec=1.0")
+            val contentT       = MediaType.ApplicationJson.toString()
+
+            List(
+              test("responds with application/json for GET and POST requests") {
+                testHttpEndpoint("GET", callbackAccept, contentT) &&
+                testHttpEndpoint("POST", callbackAccept, contentT)
+              },
+              test("responds with a 200 status code") {
+                def test_(method: String) =
+                  runHttpRequest(method, callbackAccept).map(resp =>
+                    assertTrue(resp.is200, resp.contentType.contains(contentT))
+                  )
+                test_("GET") && test_("POST")
+              },
+              test("prefers graphql-response+json when the router accepts it too") {
+                val both =
+                  Header(HeaderNames.Accept, "application/graphql-response+json, application/json;callbackSpec=1.0")
+                testHttpEndpoint("POST", both, "application/graphql-response+json")
+              }
+            )
+          },
           test("returns 400 status code on invalid GET requests and ignores empty optional parameters") {
             val empty =
               Map("query" -> "{ characters { name } }", "operationName" -> "", "variables" -> "", "extensions" -> "")

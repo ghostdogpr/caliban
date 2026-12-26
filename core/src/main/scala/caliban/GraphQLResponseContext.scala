@@ -13,6 +13,7 @@ private[caliban] object GraphQLResponseContext {
     case object ValidationFailed extends Outcome
     case object MutationOverGet  extends Outcome
     case object Rejected         extends Outcome
+    case object CallbackRejected extends Outcome
   }
 
   sealed trait ServerFailure extends Outcome
@@ -26,6 +27,7 @@ private[caliban] object GraphQLResponseContext {
   private val ExecutedMark   = Some(Outcome.Executed)
   private val SubscribedMark = Some(Outcome.Subscribed)
   private val RejectedMark   = Some(Outcome.Rejected)
+  private val CallbackMark   = Some(Outcome.CallbackRejected)
 
   private val current: FiberRef[Option[Outcome]] =
     Unsafe.unsafe(implicit unsafe => FiberRef.unsafe.make(None))
@@ -46,6 +48,9 @@ private[caliban] object GraphQLResponseContext {
 
   def markRejected: UIO[Unit] =
     current.set(RejectedMark)
+
+  def markCallbackRejected: UIO[Unit] =
+    current.set(CallbackMark)
 
   def markExecuted: UIO[Unit] =
     current.set(ExecutedMark)

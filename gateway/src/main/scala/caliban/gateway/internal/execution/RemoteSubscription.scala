@@ -1,11 +1,12 @@
 package caliban.gateway.internal.execution
 
 import caliban._
-import caliban.gateway.{ traverseOption, RemoteSubscriptionConfig }
+import caliban.gateway.{ traverseOption, RemoteSubscriptionConfig, SubscriptionCallbacks }
 import caliban.gateway.internal.{ GatewayHttpClient, RemoteTransport, SubscriptionTermination }
 import caliban.ResponseValue.ListValue
 import caliban.ws.Protocol.GraphQLWS
 import caliban.ws.Protocol.GraphQLWS.Ops
+import caliban.wrappers.CallbackMessage
 import com.github.plokhotnyuk.jsoniter_scala.core._
 import io.netty.handler.codec.http.websocketx.{ CorruptedWebSocketFrameException, WebSocketCloseStatus }
 import zio._
@@ -14,12 +15,14 @@ import zio.stream.ZStream
 
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
+import scala.util.Try
 
 private[gateway] final class RemoteSubscription(
   endpoint: URL,
   http: GatewayHttpClient,
   config: RemoteSubscriptionConfig,
   maxBytes: Int,
+  encode: GraphQLRequest => IO[SubgraphExecutor.Failure, Array[Byte]],
   decode: Array[Byte] => Either[SubgraphExecutor.Failure, GraphQLResponse[CalibanError]],
   decodeValue: ResponseValue => Either[SubgraphExecutor.Failure, GraphQLResponse[CalibanError]],
   validate: Array[Byte] => Either[SubgraphExecutor.Failure, Unit],
@@ -33,15 +36,17 @@ private[gateway] final class RemoteSubscription(
     trace: Trace
   ): ZIO[Scope, Throwable, ZStream[Any, Throwable, GraphQLResponse[CalibanError]]] =
     (config.transport match {
-      case RemoteSubscriptionConfig.WebSocket =>
+      case RemoteSubscriptionConfig.WebSocket           =>
         val wsTarget = target.scheme match {
           case Some(Scheme.HTTPS) => target.scheme(Scheme.WSS)
           case Some(Scheme.HTTP)  => target.scheme(Scheme.WS)
           case _                  => target
         }
         openWebSocket(wsTarget, headers, body)
-      case RemoteSubscriptionConfig.Sse(get)  =>
+      case RemoteSubscriptionConfig.Sse(get)            =>
         openSse(target, headers, request, body, get)
+      case RemoteSubscriptionConfig.Callback(callbacks) =>
+        openCallback(headers, request, callbacks)
     })
       .timeoutFail(SubscriptionTermination.SetupTimeout)(config.connectionTimeout)
 
@@ -158,6 +163,48 @@ private[gateway] final class RemoteSubscription(
       }
       .collectSome
       .interruptWhen(heartbeat)
+
+  private def openCallback(headers: List[Header], request: GraphQLRequest, callbacks: SubscriptionCallbacks)(implicit
+    trace: Trace
+  ): ZIO[Scope, Throwable, ZStream[Any, Throwable, GraphQLResponse[CalibanError]]] =
+    for {
+      // The subgraph sends its first check before it replies, so callbacks must be accepted before the request is sent.
+      subscription <- callbacks.register(config.keepAliveInterval, maxBytes, validate(_).isRight)
+      body         <- encode(request.copy(extensions = Some(subscription.config.toExtensions)))
+      reply        <- http.post(target, body, headers, maxBytes, GatewayHttpClient.callbackHeaders)
+      _            <- acknowledge(reply)
+      first        <- subscription.messages.poll.commit
+      _            <- first match {
+                        case Some(Right(_: CallbackMessage.Check)) => ZIO.unit
+                        case Some(Left(error))                     => ZIO.fail(error)
+                        case _                                     => ZIO.fail(SubscriptionTermination.Source)
+                      }
+    } yield ZStream
+      .fromTQueue(subscription.messages)
+      .timeoutFail(SubscriptionTermination.Source)(config.keepAliveInterval.plus(config.connectionTimeout))
+      .mapZIO(ZIO.fromEither(_))
+      .takeWhile {
+        case CallbackMessage.Complete(_, _, Nil) => false
+        case _                                   => true
+      }
+      .mapZIO[Any, Throwable, Option[GraphQLResponse[CalibanError]]] {
+        case CallbackMessage.Next(_, _, payload)                    =>
+          ZIO.fromEither(decodeValue(payload)).mapBoth(_ => SubscriptionTermination.Source, Some(_))
+        case CallbackMessage.Complete(_, _, error :: _)             => ZIO.fail(RemoteError.sanitize(error, remoteErrorMessages))
+        case _: CallbackMessage.Check | _: CallbackMessage.Complete => ZIO.none
+      }
+      .collectSome
+
+  // A subgraph that accepts the subscription replies with null data, which is invalid for any other request.
+  private def acknowledge(reply: GatewayHttpClient.Reply)(implicit trace: Trace): Task[Unit] =
+    reply.body
+      .filter(validate(_).isRight)
+      .flatMap(bytes => Try(readFromArray[GraphQLResponse[CalibanError]](bytes)).toOption)
+      .map(_.errors) match {
+      case Some(Nil) if reply.status.isSuccess => ZIO.unit
+      case Some(error :: _)                    => ZIO.fail(RemoteError.sanitize(error, remoteErrorMessages))
+      case _                                   => ZIO.fail(SubscriptionTermination.Source)
+    }
 
   private def awaitHandshake(socket: WebSocketChannel)(implicit trace: Trace): Task[Unit] =
     socket.receive.flatMap {

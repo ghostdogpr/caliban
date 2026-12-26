@@ -255,6 +255,7 @@ object HttpUtils {
       case ServerFailure.Unavailable                          => 503
       case ServerFailure.TimedOut                             => 504
       case Outcome.MutationOverGet                            => 405
+      case Outcome.CallbackRejected                           => 400
       case Outcome.ParsingFailed | Outcome.Rejected if strict => 400
       case Outcome.ValidationFailed if strict                 => 422
       case Outcome.Executed

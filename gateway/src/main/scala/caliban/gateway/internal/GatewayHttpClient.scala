@@ -11,10 +11,14 @@ import java.nio.charset.StandardCharsets
 private[gateway] final class GatewayHttpClient(client: Client) {
   import GatewayHttpClient._
 
-  def post(url: URL, body: Array[Byte], headers: List[Header], maxResponseBytes: Int)(implicit
-    trace: Trace
-  ): Task[Reply] =
-    send(Request.post(url, Body.fromArray(body)).addHeaders(jsonHeaders), headers, maxResponseBytes)
+  def post(
+    url: URL,
+    body: Array[Byte],
+    headers: List[Header],
+    maxResponseBytes: Int,
+    requestHeaders: Headers = jsonHeaders
+  )(implicit trace: Trace): Task[Reply] =
+    send(Request.post(url, Body.fromArray(body)).addHeaders(requestHeaders), headers, maxResponseBytes)
 
   def get(url: URL, headers: List[Header], maxResponseBytes: Int)(implicit trace: Trace): Task[Reply] =
     send(Request.get(url), headers, maxResponseBytes)
@@ -30,16 +34,9 @@ private[gateway] final class GatewayHttpClient(client: Client) {
   private def send(request: Request, headers: List[Header], maxResponseBytes: Int)(implicit trace: Trace): Task[Reply] =
     ZIO.scoped {
       client(request.addHeaders(joinDuplicates(headers))).flatMap { response =>
-        def reply(body: Option[Array[Byte]]) = Reply(response.status, response.headers, body)
-        response.header(Header.ContentLength).map(_.length) match {
-          case Some(length) if length > maxResponseBytes => ZIO.succeed(reply(None))
-          case Some(_)                                   => response.body.asArray.map(bytes => reply(Some(bytes)))
-          case None                                      =>
-            response.body.asStream
-              .take(maxResponseBytes.toLong + 1L)
-              .runCollect
-              .map(bytes => reply(if (bytes.length > maxResponseBytes) None else Some(bytes.toArray)))
-        }
+        RemoteTransport
+          .readBody(response.body, response.header(Header.ContentLength).map(_.length), maxResponseBytes)
+          .map(Reply(response.status, response.headers, _))
       }
     }
 }
@@ -59,6 +56,11 @@ private[gateway] object GatewayHttpClient {
   private val jsonHeaders = Headers(
     jsonContentType,
     Header.Custom("Accept", s"$GraphQLResponseJson, $Json;q=0.9")
+  )
+
+  val callbackHeaders: Headers = Headers(
+    jsonContentType,
+    Header.Custom("Accept", s"$Json;callbackSpec=1.0, $GraphQLResponseJson, $Json;q=0.9")
   )
 
   // The zio-http client keeps only the last line of a repeated request header name.

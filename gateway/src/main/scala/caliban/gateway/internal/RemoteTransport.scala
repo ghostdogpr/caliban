@@ -1,6 +1,7 @@
 package caliban.gateway.internal
 
-import zio.http.Status
+import zio.http.{ Body, Status }
+import zio.{ Task, Trace, ZIO }
 
 /**
  * Shared media-type handling and JSON structure checks for schema acquisition and remote execution.
@@ -18,6 +19,22 @@ private[gateway] object RemoteTransport {
     val media = mediaType(contentType)
     media.contains(GraphQLResponseJson) || status.isSuccess && media.contains(Json)
   }
+
+  /**
+   * Reads a body of at most `maxBytes`, or returns `None` if it is larger.
+   */
+  def readBody(body: Body, contentLength: Option[Long], maxBytes: Int)(implicit
+    trace: Trace
+  ): Task[Option[Array[Byte]]] =
+    contentLength match {
+      case Some(length) if length > maxBytes => ZIO.none
+      case Some(_)                           => body.asArray.asSome
+      case None                              =>
+        body.asStream
+          .take(maxBytes.toLong + 1L)
+          .runCollect
+          .map(bytes => if (bytes.length > maxBytes) None else Some(bytes.toArray))
+    }
 
   def withinJsonDepth(bytes: Array[Byte], maxDepth: Int): Boolean = {
     val length  = bytes.length
