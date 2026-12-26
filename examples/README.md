@@ -1,32 +1,6 @@
 # Examples
 
-To run the examples without the rest of the project, add this to your build.sbt:
-
-```scala
-val calibanVersion = "3.1.5"
-
-libraryDependencies ++= Seq(
-  "com.github.ghostdogpr"                 %% "caliban"                       % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-quick"                 % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-http4s"                % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-play"                  % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-akka-http"             % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-pekko-http"            % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-zio-http"              % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-cats"                  % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-federation"            % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-tapir"                 % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-client"                % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-tools"                 % calibanVersion,
-  "com.github.ghostdogpr"                 %% "caliban-stitching"             % calibanVersion,
-  "org.http4s"                            %% "http4s-ember-server"           % "0.23.23",
-  "org.http4s"                            %% "http4s-dsl"                    % "0.23.23",
-  "com.softwaremill.sttp.client4"         %% "zio"                           % "4.0.2",
-  "org.playframework"                     %% "play-pekko-http-server"        % "3.0.0",
-  "com.typesafe.akka"                     %% "akka-actor-typed"              % "2.6.18",
-  "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros"         % "2.30.9" % Provided
-)
-```
+The `examples` project in [build.sbt](../build.sbt) lists the libraries and Caliban modules that the examples use. To run an example in your own project, add the ones it needs. The [documentation](https://ghostdogpr.github.io/caliban/docs/) shows the dependency to add for each Caliban module.
 
 Run `ExampleApp` and open [http://localhost:8088/graphiql](http://localhost:8088/graphiql)
 
