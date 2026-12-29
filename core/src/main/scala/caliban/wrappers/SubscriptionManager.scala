@@ -49,7 +49,7 @@ object SubscriptionManager {
       protocol <- ZIO.service[CallbackProtocol]
     } yield new Live(scope, protocol)
 
-  val live: ZLayer[CallbackProtocol, Nothing, SubscriptionManager] = ZLayer.scoped(make)
+  val live: ZLayer[CallbackProtocol, Nothing, SubscriptionManager] = ZLayer.scoped(ZIO.parallelFinalizers(make))
 
   private final class Live(scope: Scope, protocol: CallbackProtocol) extends SubscriptionManager {
     def start(config: CallbackConfig)(events: Events): IO[CalibanError, Unit] =
