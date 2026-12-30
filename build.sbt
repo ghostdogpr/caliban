@@ -9,6 +9,9 @@ val scala213 = "2.13.18"
 val scala3   = "3.9.0"
 val allScala = Seq(scala212, scala213, scala3)
 
+// Newer Scala version that `scalaNext` runs the tests of `core` with
+val scala3Next = "3.10.1"
+
 val akkaVersion               = "2.6.20"
 val akkaHttpVersion           = "10.2.10"
 val catsEffect3Version        = "3.7.2"
@@ -224,6 +227,24 @@ lazy val core = project
     Test / fork := true,
     run / fork  := true
   )
+
+// Runs the tests of `core`, built with `scala3`, on a newer Scala version, like an application that upgraded first
+lazy val scalaNext = project
+  .in(file("scala-next"))
+  .settings(commonSettings)
+  .settings(
+    publish / skip                      := true,
+    scalaVersion                        := scala3Next,
+    crossScalaVersions                  := Seq(scala3Next),
+    Test / fork                         := true,
+    Test / unmanagedSourceDirectories   := (core / Test / unmanagedSourceDirectories).value,
+    Test / unmanagedResourceDirectories := (core / Test / unmanagedResourceDirectories).value,
+    // The tests also compile with Scala 2, so they use `A with B` types, which Scala 3.10 rejects by default
+    scalacOptions += "-source:3.9",
+    libraryDependencies ++= (core / libraryDependencies).value
+  )
+  .disablePlugins(AssemblyPlugin)
+  .dependsOn(core)
 
 lazy val tools = project
   .in(file("tools"))
@@ -852,8 +873,9 @@ lazy val commonSettings = Def.settings(
         "-Xkind-projector",
         "-no-indent",
         "-Ybackend-parallelism:4",
-        "-opt",
-        "-opt-inline:scala.**"
+        // Do not inline from the standard library with `-opt-inline:scala.**`. Users may run a newer scala-library,
+        // and the inlined code can refer to internal classes that are different there.
+        "-opt"
       ) ++ warningFilters
     case _            => Nil
   })
