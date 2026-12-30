@@ -9,7 +9,7 @@ val scala213 = "2.13.18"
 val scala3   = "3.9.0"
 val allScala = Seq(scala212, scala213, scala3)
 
-// Newer scala-library that the tests in `ScalaNextTest` run with
+// Newer Scala version that `scalaNext` runs the tests of `core` with
 val scala3Next = "3.10.1"
 
 val akkaVersion               = "2.6.20"
@@ -227,8 +227,24 @@ lazy val core = project
     Test / fork := true,
     run / fork  := true
   )
-  .configs(ScalaNextTest)
-  .settings(scalaNextTestSettings)
+
+// Runs the tests of `core`, built with `scala3`, on a newer Scala version, like an application that upgraded first
+lazy val scalaNext = project
+  .in(file("scala-next"))
+  .settings(commonSettings)
+  .settings(
+    publish / skip                      := true,
+    scalaVersion                        := scala3Next,
+    crossScalaVersions                  := Seq(scala3Next),
+    Test / fork                         := true,
+    Test / unmanagedSourceDirectories   := (core / Test / unmanagedSourceDirectories).value,
+    Test / unmanagedResourceDirectories := (core / Test / unmanagedResourceDirectories).value,
+    // The tests also compile with Scala 2, so they use `A with B` types, which Scala 3.10 rejects by default
+    scalacOptions += "-source:3.9",
+    libraryDependencies ++= (core / libraryDependencies).value
+  )
+  .disablePlugins(AssemblyPlugin)
+  .dependsOn(core)
 
 lazy val tools = project
   .in(file("tools"))
@@ -863,22 +879,6 @@ lazy val commonSettings = Def.settings(
       ) ++ warningFilters
     case _            => Nil
   })
-)
-
-// Runs the tests compiled with `scala3` with the scala-library of `scala3Next`, like an application that uses a newer
-// Scala version than Caliban does. Compiling with the newer version would hide incompatibilities.
-lazy val ScalaNextTest = config("scalaNextTest").extend(Test)
-
-lazy val scalaNextTestSettings = inConfig(ScalaNextTest)(
-  Defaults.testTasks ++ Seq(
-    fullClasspath := {
-      val scalaLibrary = dependencyResolution.value
-        .retrieve("org.scala-lang" % "scala-library" % scala3Next, None, target.value / "scala-next", streams.value.log)
-        .fold(w => throw w.resolveException, identity)
-      val others       = (Test / fullClasspath).value.filterNot(_.data.getName.startsWith("scala-library"))
-      Attributed.blankSeq(scalaLibrary) ++ others
-    }
-  )
 )
 
 lazy val enforceMimaCompatibility = true // Enable / disable failing CI on binary incompatibilities
