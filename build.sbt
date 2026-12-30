@@ -857,8 +857,9 @@ lazy val commonSettings = Def.settings(
         "-Xkind-projector",
         "-no-indent",
         "-Ybackend-parallelism:4",
-        "-opt",
-        "-opt-inline:scala.**"
+        // Do not inline from the standard library with `-opt-inline:scala.**`. Users may run a newer scala-library,
+        // and the inlined code can refer to internal classes that are different there.
+        "-opt"
       ) ++ warningFilters
     case _            => Nil
   })
