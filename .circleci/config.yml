@@ -83,7 +83,7 @@ jobs:
     steps:
       - checkout
       - restore_sbt_cache
-      - run: sbt ++3.9 rootJVM3/test benchmarks/test
+      - run: sbt ++3.9 rootJVM3/test core/ScalaNextTest/test benchmarks/test
       - save_sbt_cache
   test33_jdk21:
     docker:
@@ -93,7 +93,7 @@ jobs:
     steps:
       - checkout
       - restore_sbt_cache
-      - run: sbt ++3.9 rootJVM3/test benchmarks/test
+      - run: sbt ++3.9 rootJVM3/test core/ScalaNextTest/test benchmarks/test
       - save_sbt_cache
   test37_jdk:
     docker:

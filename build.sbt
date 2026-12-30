@@ -9,6 +9,9 @@ val scala213 = "2.13.18"
 val scala3   = "3.9.0"
 val allScala = Seq(scala212, scala213, scala3)
 
+// Newer scala-library that the tests in `ScalaNextTest` run with
+val scala3Next = "3.10.1"
+
 val akkaVersion               = "2.6.20"
 val akkaHttpVersion           = "10.2.10"
 val catsEffect3Version        = "3.7.2"
@@ -224,6 +227,8 @@ lazy val core = project
     Test / fork := true,
     run / fork  := true
   )
+  .configs(ScalaNextTest)
+  .settings(scalaNextTestSettings)
 
 lazy val tools = project
   .in(file("tools"))
@@ -857,6 +862,22 @@ lazy val commonSettings = Def.settings(
       ) ++ warningFilters
     case _            => Nil
   })
+)
+
+// Runs the tests compiled with `scala3` with the scala-library of `scala3Next`, like an application that uses a newer
+// Scala version than Caliban does. Compiling with the newer version would hide incompatibilities.
+lazy val ScalaNextTest = config("scalaNextTest").extend(Test)
+
+lazy val scalaNextTestSettings = inConfig(ScalaNextTest)(
+  Defaults.testTasks ++ Seq(
+    fullClasspath := {
+      val scalaLibrary = dependencyResolution.value
+        .retrieve("org.scala-lang" % "scala-library" % scala3Next, None, target.value / "scala-next", streams.value.log)
+        .fold(w => throw w.resolveException, identity)
+      val others       = (Test / fullClasspath).value.filterNot(_.data.getName.startsWith("scala-library"))
+      Attributed.blankSeq(scalaLibrary) ++ others
+    }
+  )
 )
 
 lazy val enforceMimaCompatibility = true // Enable / disable failing CI on binary incompatibilities
