@@ -161,6 +161,40 @@ set up you will need to add one more step to enable tracing.
 If you wish to enable it manually (after detecting the header with your preferred framework) you can call: `request.withFederatedTracing` which will return a new `GraphQLRequest` that informs the wrapper
 that it should include tracing data as part of the response extensions.
 
+## Subscription callbacks
+
+The Apollo Router can receive subscription events through its [HTTP callback protocol](https://www.apollographql.com/docs/graphos/routing/operations/subscriptions/callback-protocol) instead of keeping a connection open to each subgraph. The router sends the subscription with a callback URL, and the subgraph posts the events to that URL.
+
+The wrapper that implements the subgraph side is in `caliban-core`. The HTTP client that posts the events uses sttp and is in `caliban-stitching`:
+
+```scala
+"com.github.ghostdogpr" %% "caliban-stitching" % "@VERSION@"
+```
+
+Add the wrapper to your API, then provide a `SubscriptionManager`:
+
+```scala
+import caliban.federation.subgraph.SttpCallbackProtocol
+import caliban.wrappers.{ ApolloSubscriptionCallbacks, SubscriptionManager }
+import sttp.client4.httpclient.zio.HttpClientZioBackend
+
+val api = schema @@ federated(resolver, additionalResolvers: _*) @@ ApolloSubscriptionCallbacks.wrapper
+
+val subscriptionManager =
+  HttpClientZioBackend.layer() >>> SttpCallbackProtocol.live >>> SubscriptionManager.live
+```
+
+Create the `SubscriptionManager` once for the lifetime of the server. Subscriptions run in the background until they complete, the router ends them, or the manager is released. When the manager is released, it tells the router that the running subscriptions were interrupted.
+
+The wrapper only handles subscriptions that contain the callback extension. Other clients can still use WebSocket or SSE.
+
+- Before the subscription starts, the subgraph asks the router to confirm it. If the router doesn't confirm, the request fails with a `400` status.
+- If the router asks for heartbeats, the subgraph sends them twice per interval.
+- If the router rejects an event or a heartbeat, or can't be reached, the subscription stops. Events are not sent again. To retry failed calls, add retries to the sttp backend.
+
+::: warning
+The subgraph posts events to the URL found in the request. Make sure that only the router can reach the subgraph, otherwise a client could make it send requests to a URL of its choice.
+:::
 
 ## Federation V2
 

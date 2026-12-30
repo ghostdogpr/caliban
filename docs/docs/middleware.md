@@ -75,6 +75,7 @@ In addition to those, Caliban also ships with some non-spec but standard wrapper
 - `caliban.wrappers.ApolloTracing.apolloTracing` returns a wrapper that adds tracing data into the `extensions` field of each response following [Apollo Tracing](https://github.com/apollographql/apollo-tracing) format.
 - `caliban.wrappers.Caching.extension` returns a wrapper that computes the total cache policy for a query and stores it in the extensions of the response.  The result can then be used by http adapters to set the appropriate cache headers in the response.
 - `caliban.wrappers.ApolloPersistedQueries.apolloPersistedQueries` returns a wrapper that caches and retrieves query using a hash using the [Apollo Persisted Queries](https://github.com/apollographql/apollo-link-persisted-queries) format.
+- `caliban.wrappers.ApolloSubscriptionCallbacks.wrapper` returns a wrapper that sends subscription events to the Apollo Router through its HTTP callback protocol. See [Subscription callbacks](federation.md#subscription-callbacks).
 
 They can be used like this:
 ```scala

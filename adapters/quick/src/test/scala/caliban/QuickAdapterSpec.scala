@@ -232,6 +232,24 @@ object QuickAdapterSpec extends ZIOSpecDefault {
         case (a, b) => a && b
       }
     },
+    test("answers a rejected subscription callback with a 400, whichever media type is negotiated") {
+      val rejected = GraphQLResponse(Value.NullValue, List(CalibanError.ExecutionError("Protocol check failed")))
+      val callback = "application/json;callbackSpec=1.0"
+      ZIO
+        .foreach(List(callback, s"$callback, application/json, application/graphql-response+json")) { accept =>
+          respond(GraphQLResponseContext.markCallbackRejected.as(rejected), accept).map(response =>
+            response.status -> response.headers.get(Header.ContentType).map(_.mediaType.fullType)
+          )
+        }
+        .map(responses =>
+          assertTrue(
+            responses == List(
+              Status.BadRequest -> Some("application/json"),
+              Status.BadRequest -> Some("application/graphql-response+json")
+            )
+          )
+        )
+    },
     test("uses 294 and full status codes for application/json clients only when configured") {
       val gql                          = "application/graphql-response+json"
       val json                         = "application/json"
