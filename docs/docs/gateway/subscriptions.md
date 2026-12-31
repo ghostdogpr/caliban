@@ -73,7 +73,7 @@ val server =
 
 One `SubscriptionCallbacks` can serve several subgraphs, and it keeps working after a schema reload.
 
-- The active subscriptions are kept in memory. If you run several gateway instances, give each one a URL that reaches that instance and not a load balancer in front of all of them.
+- `SubscriptionCallbacks.make` returns an implementation that keeps the active subscriptions in memory. If you run several gateway instances, give each one a URL that reaches that instance and not a load balancer in front of all of them.
 - Don't put the callback route behind the authentication used by your clients. The gateway gives each subscription a secret and rejects callbacks that don't contain it.
 - The gateway asks the subgraph for a heartbeat every `keepAliveInterval`. The subscription fails if no message arrives within `keepAliveInterval` plus `connectionTimeout`.
 - By default, a zio-http server rejects request bodies over 100 KB before they reach the callback route. If your events are larger, raise the limit with `Server.Config.disableRequestStreaming`.

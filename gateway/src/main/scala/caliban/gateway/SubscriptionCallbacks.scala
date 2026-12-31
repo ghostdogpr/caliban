@@ -16,8 +16,8 @@ import scala.util.control.NonFatal
  * Receives the events of remote subscriptions through the
  * [[https://www.apollographql.com/docs/graphos/routing/operations/subscriptions/callback-protocol HTTP callback protocol]].
  *
- * Pass it to [[RemoteSubscriptionConfig.Callback]] and serve its `routes` next to the gateway. The active subscriptions
- * are kept in memory, so callbacks must reach the gateway instance that started the subscription.
+ * Pass it to [[RemoteSubscriptionConfig.Callback]] and serve its `routes` next to the gateway. Use
+ * [[SubscriptionCallbacks.make]] to create an implementation that keeps the active subscriptions in memory.
  */
 trait SubscriptionCallbacks {
   private[gateway] def publicUrl: URL
@@ -43,7 +43,8 @@ trait SubscriptionCallbacks {
 object SubscriptionCallbacks {
 
   /**
-   * Creates a registry without active subscriptions.
+   * Creates a registry without active subscriptions. It keeps them in memory, so callbacks must reach the gateway
+   * instance that started the subscription.
    *
    * @param publicUrl the absolute URL at which subgraphs can reach the callback route of this gateway instance
    */
