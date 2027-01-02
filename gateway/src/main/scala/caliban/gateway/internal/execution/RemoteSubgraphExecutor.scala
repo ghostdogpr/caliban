@@ -74,6 +74,7 @@ private[gateway] final class RemoteSubgraphExecutor[-R](
           val post = config.subscription.transport match {
             case RemoteSubscriptionConfig.Sse(useGet) => !useGet
             case RemoteSubscriptionConfig.WebSocket   => false
+            case _: RemoteSubscriptionConfig.Callback => true
           }
           hooks.attempt.runWith(
             Event.Attempt(
@@ -104,6 +105,7 @@ private[gateway] final class RemoteSubgraphExecutor[-R](
     http,
     config.subscription,
     execution.maxResponseBytes,
+    encode,
     decodeBody,
     decodeValue,
     validateStructure,
